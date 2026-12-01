@@ -4,6 +4,8 @@ import { SourceBrowser } from "../components/SourcePicker";
 import { RoomsBrowser } from "../components/RoomsBrowser";
 import { SettingsAdvanced, SettingsPrimary } from "../components/SettingsForm";
 import { AudioAppsSettings } from "../components/AudioAppsSettings";
+import { ClipSettings } from "../components/ClipSettings";
+import { ClipsBrowser } from "../components/ClipsBrowser";
 import { AccessOptions, type AccessSettings, defaultAccessSettings } from "../components/AccessOptions";
 import type { useBroadcast } from "../hooks/useBroadcast";
 import type { useActiveRooms } from "../hooks/useActiveRooms";
@@ -17,7 +19,7 @@ import {
   type StreamSettings,
 } from "../types/stream";
 
-export type HomeTab = "share" | "watch";
+export type HomeTab = "share" | "watch" | "clips";
 
 interface HomePageProps {
   broadcast: ReturnType<typeof useBroadcast>;
@@ -232,6 +234,7 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [clipOpen, setClipOpen] = useState(false);
   const [nickname, setNickname] = useState(() => readStored(NICKNAME_KEY));
   const [announceName, setAnnounceName] = useState(() => readStored(ANNOUNCE_NAME_KEY) === "1");
   const handleNicknameChange = useCallback((value: string) => {
@@ -409,6 +412,17 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
                 <div className="setup-advanced-body">{audioOpen && <AudioAppsSettings />}</div>
               </details>
             )}
+
+            {settings.nativeTransport && (
+              <details
+                className="setup-section setup-advanced"
+                open={clipOpen}
+                onToggle={(e) => setClipOpen(revealOnOpen(e.currentTarget))}
+              >
+                <summary className="setup-section-title setup-advanced-summary">Clipes (experimental)</summary>
+                <div className="setup-advanced-body">{clipOpen && <ClipSettings />}</div>
+              </details>
+            )}
           </fieldset>
         </aside>
 
@@ -455,6 +469,8 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
         </div>
         <RoomsBrowser rooms={rooms.rooms} error={rooms.error} onStartSharing={() => onTabChange("share")} />
       </section>
+
+      <section className="home-view-clips">{tab === "clips" && <ClipsBrowser />}</section>
     </div>
   );
 }

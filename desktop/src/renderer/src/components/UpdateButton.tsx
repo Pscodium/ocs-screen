@@ -4,6 +4,8 @@ interface UpdateButtonProps {
   updater: ReturnType<typeof useAppUpdater>;
 }
 
+// Compacto (só ícone; o resultado da checagem vai na cor + dica ao passar o mouse) — texto só com
+// versão nova (curto: "v1.9.0", "42%", "Reiniciar"), pra não brigar por espaço com as abas.
 // Botão de atualização da barra superior (estilo Discord): fica discreto quando não tem nada e
 // acende em verde quando tem versão nova — mesmo depois de dispensar o modal. Clique checa na hora
 // (sem versão nova) ou reabre o modal (com versão nova / baixando / baixada).
@@ -37,13 +39,13 @@ export function UpdateButton({ updater }: UpdateButtonProps) {
     title = "Verificando...";
   } else if (manualCheck === "none") {
     variant = "ok";
-    label = "Você está na versão mais recente";
+    title = "Você está na versão mais recente";
     icon = <CheckIcon />;
   } else if (manualCheck === "error") {
     variant = "error";
-    label = "Não foi possível verificar";
+    title = "Não foi possível verificar — clique pra tentar de novo";
   } else if (manualCheck === "live") {
-    label = "Disponível ao encerrar a transmissão";
+    title = "Disponível ao encerrar a transmissão";
   }
 
   return (

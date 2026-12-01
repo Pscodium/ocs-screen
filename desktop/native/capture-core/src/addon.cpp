@@ -115,6 +115,10 @@ static std::unique_ptr<EncoderCore> g_encoderLow;
 // principal não precisa reconectar (antes a transmissão inteira caía pra H.264).
 static std::unique_ptr<EncoderCore> g_encoderCompat;
 static std::unique_ptr<EncoderCore> g_encoderCompatLow;
+// Encoder do CLIPE (experimental, ver docs/planned/CLIP-RECORDER.md) — H.264 separado, com
+// keyframe periódico forçado pelo JS (o da transmissão tem GOP infinito por latência). Os pacotes
+// só vão pro buffer circular do clipe no main, nunca pra sessão de transporte nenhuma.
+static std::unique_ptr<EncoderCore> g_encoderClip;
 static std::unordered_map<std::string, ViewerSession> g_transportSessions;
 // Protege `g_transportSessions` — o áudio é enviado direto da thread de áudio nativa
 // (AudioCaptureCore, ver `StartAudioForwarding`), não mais do loop JS, então o mapa passou a ser
@@ -129,6 +133,10 @@ static HANDLE g_mmcssHandle = nullptr;
 // "low"/"high" pra áudio, diferente do vídeo/simulcast: bitrate de áudio é baixo o bastante pra
 // não valer a complexidade de codificar duas vezes).
 static std::unique_ptr<AudioCaptureCore> g_audioCore;
+// Segunda mixagem, só pro CLIPE (experimental): sistema inteiro SEM a exclusão do Discord + mic
+// padrão. Independente da `g_audioCore` (não mexe no que os espectadores ouvem). Sem callback —
+// o JS lê com `pollClipAudioPackets` e guarda no buffer circular do clipe.
+static std::unique_ptr<AudioCaptureCore> g_clipAudioCore;
 
 // `g_encoder` (high) ou `g_encoderLow` (low) — usado nos vários pontos que precisam resolver "o
 // encoder desse tier" sem duplicar o if/else toda vez. CHAMAR SÓ com `g_encoderMutex` já
@@ -138,6 +146,7 @@ static std::unique_ptr<EncoderCore>& EncoderSlotForTier(const std::string& tier)
     if (tier == "low") return g_encoderLow;
     if (tier == "high-h264") return g_encoderCompat;
     if (tier == "low-h264") return g_encoderCompatLow;
+    if (tier == "clip") return g_encoderClip;
     return g_encoder;
 }
 static EncoderCore* EncoderForTier(const std::string& tier) {
@@ -472,6 +481,7 @@ Napi::Value ResetCaptureDevice(const Napi::CallbackInfo& info) {
         g_encoderLow.reset();
         g_encoderCompat.reset();
         g_encoderCompatLow.reset();
+        g_encoderClip.reset();
     }
     RestoreCapturedAppGpuPriority();
     if (g_core) g_core->Stop();
@@ -1100,6 +1110,59 @@ Napi::Value PollAudioPackets(const Napi::CallbackInfo& info) {
     return result;
 }
 
+static Napi::Array PacketsToArray(Napi::Env env, const std::vector<EncodedAudioPacket>& packets) {
+    Napi::Array result = Napi::Array::New(env, packets.size());
+    for (size_t i = 0; i < packets.size(); i++) {
+        Napi::Object obj = Napi::Object::New(env);
+        obj.Set("data", Napi::Buffer<uint8_t>::Copy(env, packets[i].data.data(), packets[i].data.size()));
+        obj.Set("ptsUs", static_cast<double>(packets[i].ptsUs));
+        result.Set(i, obj);
+    }
+    return result;
+}
+
+// Clipe (experimental): `info[0]` = incluir áudio dos apps (sistema inteiro, SEM exclusão — o
+// Discord entra), `info[1]` = incluir microfone padrão. Retorna `{ ok, sources }`.
+Napi::Value InitClipAudio(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    const bool apps = info.Length() > 0 && info[0].ToBoolean().Value();
+    const bool mic = info.Length() > 1 && info[1].ToBoolean().Value();
+    g_clipAudioCore = std::make_unique<AudioCaptureCore>();
+    bool ok = g_clipAudioCore->InitializeForClip(apps, mic);
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("ok", ok);
+    std::vector<std::wstring> names = ok ? g_clipAudioCore->CapturedExeNames() : std::vector<std::wstring>{};
+    Napi::Array arr = Napi::Array::New(env, names.size());
+    for (size_t i = 0; i < names.size(); i++) arr.Set(i, Napi::String::New(env, WideToUtf8(names[i])));
+    result.Set("sources", arr);
+    if (!ok) g_clipAudioCore.reset();
+    return result;
+}
+
+Napi::Value DestroyClipAudio(const Napi::CallbackInfo& info) {
+    g_clipAudioCore.reset();
+    return info.Env().Undefined();
+}
+
+Napi::Value PollClipAudioPackets(const Napi::CallbackInfo& info) {
+    if (!g_clipAudioCore) return Napi::Array::New(info.Env());
+    return PacketsToArray(info.Env(), g_clipAudioCore->PollEncodedPackets());
+}
+
+Napi::Value GetClipAudioStats(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    Napi::Object obj = Napi::Object::New(env);
+    AudioCaptureCore::MixStats stats = g_clipAudioCore ? g_clipAudioCore->TakeMixStats() : AudioCaptureCore::MixStats{};
+    obj.Set("maxArrivalLagMs", stats.maxArrivalLagMs);
+    obj.Set("lateSamples", static_cast<double>(stats.lateSamples));
+    obj.Set("rms", g_clipAudioCore ? g_clipAudioCore->LastRms() : 0.0);
+    std::vector<std::wstring> names = g_clipAudioCore ? g_clipAudioCore->CapturedExeNames() : std::vector<std::wstring>{};
+    Napi::Array arr = Napi::Array::New(env, names.size());
+    for (size_t i = 0; i < names.size(); i++) arr.Set(i, Napi::String::New(env, WideToUtf8(names[i])));
+    obj.Set("sources", arr);
+    return obj;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Transporte nativo (libdatachannel, Fase 4) — mesclado neste addon (era `transport-core`
 // separado). Sinalização (SDP/ICE, baixa frequência) exposta pra JS via ThreadSafeFunction; envio
@@ -1617,6 +1680,10 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("initAudioCaptureForWindow", Napi::Function::New(env, InitAudioCaptureForWindow));
     exports.Set("destroyAudioCapture", Napi::Function::New(env, DestroyAudioCapture));
     exports.Set("pollAudioPackets", Napi::Function::New(env, PollAudioPackets));
+    exports.Set("initClipAudio", Napi::Function::New(env, InitClipAudio));
+    exports.Set("destroyClipAudio", Napi::Function::New(env, DestroyClipAudio));
+    exports.Set("pollClipAudioPackets", Napi::Function::New(env, PollClipAudioPackets));
+    exports.Set("getClipAudioStats", Napi::Function::New(env, GetClipAudioStats));
     exports.Set("getAudioRms", Napi::Function::New(env, GetAudioRms));
     exports.Set("setAudioExcludedApps", Napi::Function::New(env, SetAudioExcludedApps));
     exports.Set("getAudioSources", Napi::Function::New(env, GetAudioSources));

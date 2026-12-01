@@ -14,10 +14,11 @@ import {
 } from "electron";
 import { join } from "path";
 import { userInfo } from "os";
-import { createWriteStream, readFileSync, writeFileSync, type WriteStream } from "fs";
+import { createWriteStream, mkdirSync, readFileSync, writeFileSync, type WriteStream } from "fs";
 import { autoUpdater } from "electron-updater";
 import WebSocket from "ws";
 import { IceTelemetry, iceServerKinds } from "./iceTelemetry";
+import { ClipRecorder, type ClipAddon, type ClipSettings } from "./clipRecorder";
 import { destroyPingOverlay, setPingOverlayCaptureExcluder, showPingEffect } from "./pingOverlay";
 import { destroyDiscordPresence, getDiscordUserName, setDiscordStreaming } from "./discordPresence";
 import { isCrashUploadEnabled, reportJsCrash, setCrashUploadEnabled, startCrashReporter } from "./crashReports";
@@ -1315,6 +1316,37 @@ function startNativeAudioForSource(hwnd?: number): void {
   );
 }
 
+// Clipe dos últimos N segundos (EXPERIMENTAL, desligado por padrão — ver clipRecorder.ts).
+const clipRecorder = new ClipRecorder(
+  (status) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:status", status);
+  },
+  // Clipe salvo: o renderer toca o som de confirmação e atualiza a aba "Clipes".
+  (path) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path);
+  },
+);
+ipcMain.handle("clip:get-status", () => clipRecorder.status());
+ipcMain.handle("clip:update-settings", (_event, patch: Partial<ClipSettings>) => clipRecorder.updateSettings(patch ?? {}));
+// Aba "Clipes": arquivos já salvos (mais novo primeiro) com miniatura do próprio shell do Windows.
+ipcMain.handle("clip:list", () => clipRecorder.listClips());
+ipcMain.handle("clip:open", (_event, path: unknown) => {
+  if (typeof path === "string" && clipRecorder.isClipPath(path)) void shell.openPath(path);
+});
+ipcMain.handle("clip:show", (_event, path: unknown) => {
+  if (typeof path === "string" && clipRecorder.isClipPath(path)) shell.showItemInFolder(path);
+});
+ipcMain.handle("clip:delete", async (_event, path: unknown) => {
+  if (typeof path !== "string" || !clipRecorder.isClipPath(path)) return false;
+  await shell.trashItem(path);
+  return true;
+});
+ipcMain.handle("clip:open-folder", async () => {
+  const dir = clipRecorder.clipsDir();
+  mkdirSync(dir, { recursive: true });
+  await shell.openPath(dir);
+});
+
 // Lista de apps silenciados na transmissão (nome do executável) — persistida no `userData` porque
 // é preferência de máquina (que apps o usuário tem/usa), não de uma transmissão específica.
 // Padrão: Discord (todas as variantes — quem tá na call ouviria a própria voz/a dos outros 2x) e
@@ -1433,6 +1465,8 @@ function releaseCompatEncodersIfUnused(): void {
 // atuais, igual os principais. Sem espectador H.264, não faz nada.
 function restartCompatEncoders(): void {
   if (!nativeCapture) return;
+  // Mesmo gatilho (fonte/tamanho/device novos) vale pro encoder do clipe.
+  clipRecorder.onEncodersRestarted();
   nativeCapture.destroyEncoderTier("high-h264");
   nativeCapture.destroyEncoderTier("low-h264");
   if (ntViewerCompat.size > 0 && !ensureCompatEncoders()) {
@@ -1660,6 +1694,7 @@ function stopNativeTransport(): void {
   ntHealthInterval = null;
   if (ntStatsInterval) clearInterval(ntStatsInterval);
   ntStatsInterval = null;
+  clipRecorder.onStreamStop();
   nativeCapture?.transportCloseAllSessions();
   nativeCapture?.destroyEncoder();
   nativeCapture?.destroyEncoderLow();
@@ -2067,6 +2102,13 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
   }, NT_HEALTH_INTERVAL_MS);
   connectNativeWs();
   ntActive = true;
+  // Tier "clip" + mixagem do clipe (initClipAudio/pollClipAudioPackets...) — ver ClipAddon em
+  // clipRecorder.ts. Adiado 1s: criar encoder + ativar as fontes de áudio bloqueia a thread por
+  // dezenas de ms, e no início isso atrasaria o primeiro frame pros espectadores.
+  const clipAddon = nativeCapture as unknown as ClipAddon;
+  setTimeout(() => {
+    if (ntActive) clipRecorder.onStreamStart(clipAddon, targetFps, bitrateBps);
+  }, 1000);
 
   // Loop em JS (setImmediate reagendado a cada volta) em vez de StreamWorker (thread nativa) —
   // ver docs/NATIVE_CAPTURE.md: a thread nativa não eliminou um stutter residual sob movimento
@@ -2460,6 +2502,8 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
           }
         }
       }
+      // Clipe (experimental) — encoder próprio, depois da transmissão pra não atrasar o envio.
+      clipRecorder.onFrameCaptured();
     } else if (!isTestNoVideo()) {
       dbgTimeouts++;
       ntTelemetry.counters.acquireTimeouts++;
@@ -2471,6 +2515,7 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
           if (nativeCapture.transportSendVideoFrame(tier, packet, timestampUs)) ntTelemetry.counters.sendOk++;
         }
       }
+      clipRecorder.onIdle();
     }
 
     const now = Date.now();
@@ -2509,7 +2554,7 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
         audioInfo = (ntHwnd !== null ? `appGpuBoost=${ntAppBoost} ` : "") + `audioRms=${nativeCapture.getAudioRms().toFixed(5)} audioSources=[${nativeCapture.getAudioSources().join(",")}] audioLag=${mix.maxArrivalLagMs.toFixed(1)}ms audioLate=${mix.lateSamples}`;
       }
       console.log(
-        `[native-transport] acquired=${dbgAcquired} timeouts=${dbgTimeouts} encodedPackets=${dbgEncodedPackets} emptyEncodeCalls=${dbgEncodedEmptyCalls} sendOk=${dbgSendOk} sendFail=${dbgSendFail} bytes=${dbgBytes} viewersConnected=${nativeCapture.transportConnectedCount()} bitrateHighBps=${ntAimdHigh.currentBitrateBps} bitrateLowBps=${ntAimdLow.currentBitrateBps} droppedHigh=${dbgDroppedHigh} ${audioInfo}`,
+        `[native-transport] acquired=${dbgAcquired} timeouts=${dbgTimeouts} encodedPackets=${dbgEncodedPackets} emptyEncodeCalls=${dbgEncodedEmptyCalls} sendOk=${dbgSendOk} sendFail=${dbgSendFail} bytes=${dbgBytes} viewersConnected=${nativeCapture.transportConnectedCount()} bitrateHighBps=${ntAimdHigh.currentBitrateBps} bitrateLowBps=${ntAimdLow.currentBitrateBps} droppedHigh=${dbgDroppedHigh} ${audioInfo} ${clipRecorder.takeLogLine()}`,
       );
       dbgAcquired = dbgTimeouts = dbgEncodedPackets = dbgEncodedEmptyCalls = dbgSendOk = dbgSendFail = dbgBytes = 0;
       dbgLastLog = now;

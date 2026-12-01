@@ -234,9 +234,20 @@ std::vector<AudioAppInfo> AudioCaptureCore::ListAudioApps() {
     return apps;
 }
 
+bool AudioCaptureCore::InitializeForClip(bool includeApps, bool includeMic) {
+    Shutdown();
+    systemMode_ = true;
+    windowHwnd_ = nullptr;
+    includeApps_ = includeApps;
+    includeMic_ = includeMic;
+    return Start({});
+}
+
 bool AudioCaptureCore::InitializeForSystem(const std::vector<std::wstring>& excludedExeNames) {
     Shutdown();
     systemMode_ = true;
+    includeApps_ = true;
+    includeMic_ = false;
     windowHwnd_ = nullptr;
     return Start(excludedExeNames);
 }
@@ -245,6 +256,8 @@ bool AudioCaptureCore::InitializeForWindow(HWND hwnd, const std::vector<std::wst
     Shutdown();
     systemMode_ = false;
     windowHwnd_ = hwnd;
+    includeApps_ = true;
+    includeMic_ = false;
     return Start(excludedExeNames);
 }
 
@@ -283,6 +296,14 @@ void AudioCaptureCore::WorkerMain() {
     if (ok) {
         RefreshSources(true);
         ApplyPendingSources();
+        micActive_ = false;
+        if (includeMic_) {
+            Source mic;
+            if (ActivateMicSource(mic)) {
+                sources_.push_back(mic);
+                micActive_ = true;
+            }
+        }
         // Depois das ativações iniciais (que bloqueiam) — senão o mixer já começaria atrasado.
         epochUs_ = QpcNowUs();
         ok = systemMode_ || !sources_.empty();
@@ -458,6 +479,43 @@ bool AudioCaptureCore::ActivateSource(DWORD targetPid, const std::wstring& exeNa
     return true;
 }
 
+bool AudioCaptureCore::ActivateMicSource(Source& out) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return false;
+    ComPtr<IMMDevice> device;
+    if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device))) {
+        fprintf(stderr, "[AudioCaptureCore] sem microfone padrão — clipe sem mic.\n");
+        return false;
+    }
+    Source source;
+    source.targetPid = 0;
+    source.exeName = L"[microfone]";
+    HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&source.client));
+    if (FAILED(hr) || !source.client) return false;
+
+    WAVEFORMATEX format{};
+    format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    format.nChannels = kChannels;
+    format.nSamplesPerSec = kSampleRate;
+    format.wBitsPerSample = 32;
+    format.nBlockAlign = (format.nChannels * format.wBitsPerSample) / 8;
+    format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
+    // Mic costuma ser mono/44.1k/16-bit — o WASAPI converte (canal e taxa) pro formato do mixer.
+    hr = source.client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                   AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                   2000000 /* 200ms */, 0, &format, nullptr);
+    if (SUCCEEDED(hr)) hr = source.client->GetService(IID_PPV_ARGS(&source.capture));
+    if (SUCCEEDED(hr)) hr = source.client->Start();
+    if (FAILED(hr)) {
+        fprintf(stderr, "[AudioCaptureCore] microfone falhou: 0x%08lx\n", (unsigned long)hr);
+        ReleaseSource(source);
+        return false;
+    }
+    fprintf(stderr, "[AudioCaptureCore] microfone adicionado ao clipe.\n");
+    out = source;
+    return true;
+}
+
 void AudioCaptureCore::ReleaseSource(Source& source) {
     if (source.client) source.client->Stop();
     if (source.capture) source.capture->Release();
@@ -528,7 +586,7 @@ void AudioCaptureCore::RefreshSources(bool force) {
         }
     };
 
-    if (systemMode_) {
+    if (systemMode_ && includeApps_) {
         for (const SessionInfo& session : EnumerateRenderSessions()) {
             if (session.active) addTargetFor(session.pid);
         }
@@ -543,6 +601,7 @@ void AudioCaptureCore::RefreshSources(bool force) {
     for (DWORD pid : removed) pendingRemove_.push_back(pid);
     capturedNames_.clear();
     for (const auto& t : targets_) capturedNames_.push_back(t.exeName);
+    if (micActive_) capturedNames_.push_back(L"[microfone]");
 }
 
 int64_t AudioCaptureCore::SampleAtUs(int64_t us) const {

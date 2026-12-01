@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateModal } from "./components/UpdateModal";
 import { UpdateButton } from "./components/UpdateButton";
-import { BroadcastIcon, EyeIcon } from "./components/Icons";
+import { BroadcastIcon, EyeIcon, FilmIcon } from "./components/Icons";
+import { playClipSavedSound } from "./utils/sounds";
 import { HomePage, type HomeTab } from "./pages/HomePage";
 import { useBroadcast } from "./hooks/useBroadcast";
 import { useWidgetWindow } from "./hooks/useWidgetWindow";
@@ -17,6 +18,20 @@ export function App() {
   const [tab, setTab] = useState<HomeTab>("share");
   const rooms = useActiveRooms(!isLive, tab === "watch");
   const roomCount = rooms.rooms?.length ?? 0;
+  // Aba "Clipes" só pra quem ligou o recurso experimental.
+  const [clipsEnabled, setClipsEnabled] = useState(false);
+  useEffect(() => {
+    window.screenshare.clip.getStatus().then((st) => setClipsEnabled(st.settings.enabled)).catch(() => {});
+    const offStatus = window.screenshare.clip.onStatus((st) => setClipsEnabled(st.settings.enabled));
+    const offSaved = window.screenshare.clip.onSaved(() => playClipSavedSound());
+    return () => {
+      offStatus();
+      offSaved();
+    };
+  }, []);
+  useEffect(() => {
+    if (!clipsEnabled && tab === "clips") setTab("share");
+  }, [clipsEnabled, tab]);
 
   useEffect(() => {
     window.screenshare.tray.setStatus(isLive, broadcast.info?.viewerCount ?? 0, broadcast.info?.viewerUrl ?? null);
@@ -49,6 +64,17 @@ export function App() {
               Ao vivo agora
               {roomCount > 0 && <span className="nav-tab-count">{roomCount}</span>}
             </button>
+            {clipsEnabled && (
+              <button
+                role="tab"
+                aria-selected={tab === "clips"}
+                className={`nav-tab ${tab === "clips" ? "nav-tab-active" : ""}`}
+                onClick={() => setTab("clips")}
+              >
+                <FilmIcon size={15} />
+                Clipes
+              </button>
+            )}
           </div>
         )}
       </TitleBar>

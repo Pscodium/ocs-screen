@@ -74,6 +74,12 @@ public:
     // janela em si).
     bool InitializeForWindow(HWND hwnd, const std::vector<std::wstring>& excludedExeNames);
 
+    // CLIPE (experimental, ver docs/planned/CLIP-RECORDER.md) — mixagem própria, independente da
+    // transmissão: `includeApps` = todo app tocando áudio SEM lista de exclusão (o Discord entra —
+    // no clipe a call faz parte do momento; só o próprio app fica de fora, senão eco), `includeMic`
+    // = microfone padrão do Windows (só a captura, não o "retorno"). Sem callback: lido por poll.
+    bool InitializeForClip(bool includeApps, bool includeMic);
+
     // Troca a lista de exclusão AO VIVO — fontes que passaram a ser excluídas saem na hora, as que
     // deixaram de ser entram no próximo refresh.
     void SetExcludedExeNames(const std::vector<std::wstring>& excludedExeNames);
@@ -141,9 +147,15 @@ private:
     void EncodeReadyFrames();
     int64_t SampleAtUs(int64_t us) const;
     bool CreateEncoder();
+    // Microfone padrão (endpoint de captura comum, não process-loopback) — mesma `Source`, o WASAPI
+    // converte pra float32 estéreo 48kHz (`AUTOCONVERTPCM`). Thread de áudio.
+    bool ActivateMicSource(Source& out);
     bool IsExcludedExe(const std::wstring& exeLower) const;
 
     bool systemMode_ = false;
+    bool includeApps_ = true;
+    bool includeMic_ = false;
+    bool micActive_ = false;
     HWND windowHwnd_ = nullptr;
     std::vector<std::wstring> excludedLower_;
     std::vector<Source> sources_;

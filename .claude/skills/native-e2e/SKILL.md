@@ -122,6 +122,7 @@ OCS_TEST_NO_VIDEO=nvenc NODE_PATH=... node .../e2e-run.js 6 60      # só o NVEN
 NO_DECODE=hevc CODEC=hevc NODE_PATH=... node .../e2e-run.js 8 60   # espectador sem suporte → fallback
 NODE_PATH=... node .../codec-fallback-test.js hevc                  # A assistindo + B sem suporte
 E2E_ALL_LOGS=1 E2E_HOST_LOG=<scratch>/host.log ...                  # log inteiro do host em arquivo
+CLIP=1 CLIP_SAVE_AT=10 NODE_PATH=... node .../e2e-run.js 20 60       # clipe experimental ligado (salva no meio e no fim)
 ```
 
 Saída do `e2e-run.js`: `judderMs` = |intervalo exibido − intervalo capturado| (fluidez — p95 ~3-6ms
@@ -132,6 +133,12 @@ log; `0xE06D7363` (3765269347) = exceção C++ não tratada → dump em
 lançou sai dos parâmetros da exceção; pra nome de função, gere map file do linker temporário —
 `VCLinkerTool: GenerateMapFile` no binding.gyp — e reproduza). Exceção da libdatachannel NÃO é pega
 por `catch (const std::exception&)` no addon (CRT diferente) — sempre `catch (...)`.
+
+`CLIP=0`/ausente força o clipe desligado (a config fica salva no `userData` do app real — volte
+`enabled` pra `false` depois). Saída inclui `hostCpuPct` (todos os processos do app). Pro custo na
+GPU, rode `nvidia-smi --query-gpu=utilization.gpu,utilization.encoder --format=csv -l 1` junto.
+Com `UNMUTE=1` o áudio do clipe pega o próprio viewer tocando (mesma máquina) — não use pra medir
+sincronia do clipe.
 
 Usa o Chrome instalado (`channel: "chrome"`), não baixa browser. Referência (2026-10-15, 1080p60,
 mesma máquina, RTX 3060): fps 58-60, `stutters 0`, latência p50 ~33ms, `droppedHigh=0`,
