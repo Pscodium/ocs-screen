@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0 — 2026-12-01
+
+### Novidades
+- **Botão de atualização na barra superior.** Quando sai versão nova, ele fica verde com o número da versão — e continua lá mesmo se você fechar o aviso. Clique pra ver e instalar.
+- **Verificar atualizações quando quiser.** Sem versão nova, o mesmo botão checa na hora e avisa se você já está na mais recente. Funciona tanto no app baixado pelo site quanto no da Microsoft Store.
+
 ## 1.7.0 — 2026-12-01
 
 ### Novidades
