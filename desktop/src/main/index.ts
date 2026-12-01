@@ -299,7 +299,20 @@ function openExternalSafe(rawUrl: string): void {
 // Canal de atualização: instalador do GitHub (electron-updater baixa e instala), Microsoft Store
 // (só avisa; quem instala é a Store) ou dev (nada).
 type UpdateChannel = "github" | "store" | "dev";
-const updateChannel: UpdateChannel = !app.isPackaged ? "dev" : process.windowsStore ? "store" : "github";
+// Ganchos de teste, só em dev (ignorados no app empacotado):
+// - OCS_TEST_UPDATE_FEED=<url>: canal GitHub lendo `latest.yml` de um feed genérico local.
+// - OCS_TEST_STORE_UPDATE=1|0: canal Store com a resposta da Store simulada (1 = tem update).
+const testUpdateFeed = !app.isPackaged ? process.env.OCS_TEST_UPDATE_FEED : undefined;
+const testStoreUpdate = !app.isPackaged ? process.env.OCS_TEST_STORE_UPDATE : undefined;
+const updateChannel: UpdateChannel = testUpdateFeed
+  ? "github"
+  : testStoreUpdate !== undefined
+    ? "store"
+    : !app.isPackaged
+      ? "dev"
+      : process.windowsStore
+        ? "store"
+        : "github";
 const GITHUB_REPO = "Pscodium/ocs-screen";
 
 function isNewerVersion(candidate: string, current: string): boolean {
@@ -336,23 +349,25 @@ function mainHwnd(): number {
 // tem pacote novo — é o que ela vai instalar de fato. Changelog vem do GitHub (mesmo release).
 // Sem addon (ou Store recusou): cai pro aviso antigo, baseado só no GitHub.
 let storeInApp = false;
-async function checkStoreUpdate(): Promise<void> {
+async function checkStoreUpdate(): Promise<boolean> {
   const gh = await latestGithubRelease();
   const ghNewer = gh !== null && isNewerVersion(gh.version, app.getVersion());
   let storeCount: number | null = null;
   try {
-    storeCount = nativeCapture ? (await nativeCapture.storeCheckUpdates(mainHwnd())).count : null;
+    if (testStoreUpdate !== undefined) storeCount = testStoreUpdate === "1" ? 1 : 0;
+    else storeCount = nativeCapture ? (await nativeCapture.storeCheckUpdates(mainHwnd())).count : null;
     storeInApp = storeCount !== null;
   } catch (err) {
     console.warn("[update] StoreContext falhou:", err);
     storeInApp = false;
   }
-  if (storeInApp ? storeCount === 0 : !ghNewer) return;
+  if (storeInApp ? storeCount === 0 : !ghNewer) return false;
   mainWindow?.webContents.send("update:available", {
     version: ghNewer ? gh.version : null,
     releaseNotes: ghNewer ? gh.notes : null,
     inApp: storeInApp,
   });
+  return true;
 }
 
 function openStoreUpdates(): void {
@@ -360,6 +375,10 @@ function openStoreUpdates(): void {
 }
 
 async function installStoreUpdate(): Promise<void> {
+  if (testStoreUpdate !== undefined) {
+    mainWindow?.webContents.send("update:download-progress", { percent: 50 });
+    return; // teste: não instala nada de verdade
+  }
   if (!nativeCapture || !storeInApp) {
     openStoreUpdates();
     return;
@@ -388,6 +407,10 @@ ipcMain.on("update:open-store", openStoreUpdates);
 // pede pra "avisar e deixar o usuário escolher", não empurrar a atualização sem avisar.
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = false;
+if (testUpdateFeed) {
+  autoUpdater.forceDevUpdateConfig = true;
+  autoUpdater.setFeedURL({ provider: "generic", url: testUpdateFeed });
+}
 
 function setupAutoUpdater(): void {
   autoUpdater.on("update-available", (info) => {
@@ -435,6 +458,23 @@ function setupAutoUpdater(): void {
   }
 }
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60_000;
+
+// Checagem manual (botão da barra superior). Se tiver versão nova, o `update:available` normal
+// também é enviado (abre o modal); o retorno só serve pro botão dizer "já está na mais recente".
+type ManualCheckResult = "available" | "none" | "error" | "live";
+ipcMain.handle("update:check", async (): Promise<ManualCheckResult> => {
+  if (ntActive) return "live"; // nunca checa/atualiza no meio de transmissão
+  if (updateChannel === "dev") return "none";
+  try {
+    if (updateChannel === "store") return (await checkStoreUpdate()) ? "available" : "none";
+    const result = await autoUpdater.checkForUpdates();
+    const version = result?.updateInfo.version;
+    return version && isNewerVersion(version, app.getVersion()) ? "available" : "none";
+  } catch (err) {
+    console.warn("[update] checagem manual falhou:", err);
+    return "error";
+  }
+});
 
 ipcMain.on("update:download", () => {
   if (updateChannel === "store") {

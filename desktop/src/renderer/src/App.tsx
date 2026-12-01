@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateModal } from "./components/UpdateModal";
+import { UpdateButton } from "./components/UpdateButton";
 import { BroadcastIcon, EyeIcon } from "./components/Icons";
 import { HomePage, type HomeTab } from "./pages/HomePage";
 import { useBroadcast } from "./hooks/useBroadcast";
@@ -26,7 +27,7 @@ export function App() {
 
   return (
     <div className={`app-shell ${isLive ? "app-shell-widget" : ""}`}>
-      <TitleBar compact={isLive}>
+      <TitleBar compact={isLive} actions={!isLive && <UpdateButton updater={updater} />}>
         {!isLive && (
           <div className="nav-tabs" role="tablist">
             <button

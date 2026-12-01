@@ -124,6 +124,77 @@ select {
   height: 100%;
 }
 
+.titlebar-actions {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  padding-right: 6px;
+}
+
+/* Botão de atualização (estilo Discord): discreto sem novidade, verde com versão nova. */
+.update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 0.45rem;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.update-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.update-btn:disabled {
+  cursor: default;
+}
+
+.update-btn-available {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+  border-color: color-mix(in srgb, var(--live) 45%, transparent);
+}
+
+.update-btn-available:hover:not(:disabled) {
+  color: white;
+  background: var(--live);
+}
+
+.update-btn-ok {
+  color: var(--live);
+}
+
+.update-btn-error {
+  color: var(--warning);
+}
+
+.update-btn-label {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-btn-spin {
+  animation: update-btn-spin 0.9s linear infinite;
+}
+
+@keyframes update-btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .titlebar-btn {
   -webkit-app-region: no-drag;
   width: 46px;

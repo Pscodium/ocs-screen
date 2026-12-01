@@ -155,6 +155,8 @@ const api = {
     // "github" = instalador (baixa e instala aqui), "store" = Microsoft Store (abre a Store), "dev" = nada.
     channel: (): Promise<"github" | "store" | "dev"> => ipcRenderer.invoke("update:channel"),
     openStore: () => ipcRenderer.send("update:open-store"),
+    // Checagem manual (botão da barra). "available" também dispara o `update:available` normal.
+    check: (): Promise<"available" | "none" | "error" | "live"> => ipcRenderer.invoke("update:check"),
   },
   // Captura nativa (DXGI Desktop Duplication) — ver docs/NATIVE_CAPTURE.md. Frames não passam
   // pela ponte de IPC normal — só start/stop/listMonitors. O `MessagePort` em si NÃO atravessa o

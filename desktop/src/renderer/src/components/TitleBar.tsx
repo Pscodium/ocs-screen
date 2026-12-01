@@ -5,9 +5,11 @@ interface TitleBarProps {
   compact?: boolean;
   // Navegação no meio da barra (fora da região de arrastar — ver `.titlebar-nav`).
   children?: ReactNode;
+  // Ações à direita, antes de minimizar/fechar (ex.: botão de atualização).
+  actions?: ReactNode;
 }
 
-export function TitleBar({ compact, children }: TitleBarProps) {
+export function TitleBar({ compact, children, actions }: TitleBarProps) {
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
@@ -30,6 +32,7 @@ export function TitleBar({ compact, children }: TitleBarProps) {
       </span>
       {children && <nav className="titlebar-nav">{children}</nav>}
       <div className="titlebar-controls">
+        {actions && <div className="titlebar-actions">{actions}</div>}
         <button className="titlebar-btn" onClick={() => window.screenshare.window.minimize()} aria-label="Minimizar">
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
             <path d="M0 5h10" stroke="currentColor" strokeWidth="1" />
