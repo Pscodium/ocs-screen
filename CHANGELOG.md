@@ -6,6 +6,7 @@
 - **Reações dos espectadores.** Quem assiste pelo navegador pode mandar ❤️ 😂 🔥 👏 😮 👍 — elas sobem na tela de todo mundo e também aparecem no widget de quem transmite.
 - **Veja quem está assistindo.** O widget mostra os apelidos de quem está na sala, e os espectadores também veem a lista.
 - **Ping e desenho na sua tela.** Quem assiste pode clicar no vídeo pra dar um ping ou arrastar pra desenhar, e aparece na sua tela com o apelido da pessoa. No widget você escolhe entre liberado, limitado (1 ping a cada 3s) ou bloqueado — bloquear também desliga as reações.
+- **Quem transmite pelo navegador também vê reações e quem está assistindo.** Ping e desenho aparecem só quando quem transmite usa o app (precisam desenhar na tela dele).
 - **Apelido do espectador.** Reações e lista de quem assiste pedem um apelido (aparece com cadeado até a pessoa colocar). O apelido fica lembrado no navegador pras próximas transmissões.
 
 ### Melhorias

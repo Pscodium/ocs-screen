@@ -88,6 +88,8 @@ function EndedScreen({ roomId, endedCreatedAt, onBack }: { roomId: string; ended
 // sinalização diferentes, não dá pra tentar um e cair pro outro depois de já ter começado.
 function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: (createdAt: number | null) => void }) {
   const [nativeMode, setNativeMode] = useState<boolean | null>(null);
+  // Ping/desenho precisam do app desktop no host (overlay na tela dele) — host pelo navegador não tem.
+  const [pointerSupported, setPointerSupported] = useState(true);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [password, setPassword] = useState<string | undefined>(undefined);
   const [gateError, setGateError] = useState<string | null>(null);
@@ -99,6 +101,7 @@ function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: (createdA
         if (cancelled) return;
         setNeedsPassword(info.hasPassword);
         setNativeMode(info.nativeMode);
+        setPointerSupported(info.source !== "web");
       })
       .catch((err) => {
         if (!cancelled) setGateError(err instanceof Error ? err.message : "Erro ao conectar.");
@@ -112,7 +115,7 @@ function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: (createdA
   if (nativeMode === null) return <StatusMessage text="Conectando à transmissão..." overlay />;
   if (needsPassword && password === undefined) return <PasswordGate roomId={roomId} onUnlock={setPassword} />;
   return nativeMode ? (
-    <NativeWatchRoom roomId={roomId} password={password} onEnded={onEnded} />
+    <NativeWatchRoom roomId={roomId} password={password} onEnded={onEnded} pointerSupported={pointerSupported} />
   ) : (
     <WatchRoom roomId={roomId} password={password} onEnded={onEnded} />
   );
@@ -167,7 +170,17 @@ function PasswordGate({ roomId, onUnlock }: { roomId: string; onUnlock: (passwor
   );
 }
 
-function NativeWatchRoom({ roomId, password, onEnded }: { roomId: string; password?: string; onEnded: (createdAt: number | null) => void }) {
+function NativeWatchRoom({
+  roomId,
+  password,
+  onEnded,
+  pointerSupported,
+}: {
+  roomId: string;
+  password?: string;
+  onEnded: (createdAt: number | null) => void;
+  pointerSupported: boolean;
+}) {
   const { videoRef, phase, connectionState, error, stats, hasAudio, playoutDelayMs, setPlayoutDelayMs, quality, setQuality, social } =
     useNativeStream(roomId, password);
   const roomSocial = useRoomSocial(social);
@@ -184,6 +197,7 @@ function NativeWatchRoom({ roomId, password, onEnded }: { roomId: string; passwo
       quality={quality}
       setQuality={setQuality}
       social={roomSocial}
+      pointerSupported={pointerSupported}
       roomId={roomId}
       onEnded={onEnded}
     />
@@ -221,9 +235,10 @@ function WatchRoomView({
   quality,
   setQuality,
   social,
+  pointerSupported,
   roomId,
   onEnded,
-}: ReturnType<typeof useRoomStream> & { social?: RoomSocial } &
+}: ReturnType<typeof useRoomStream> & { social?: RoomSocial; pointerSupported?: boolean } &
   Partial<Pick<ReturnType<typeof useNativeStream>, "quality" | "setQuality">> & { roomId: string; onEnded: (createdAt: number | null) => void }) {
   const presence = useRoomPresence(roomId);
 
@@ -254,6 +269,7 @@ function WatchRoomView({
         startedAt={presence.createdAt}
         viewerCount={presence.viewerCount}
         social={social}
+        pointerSupported={pointerSupported}
       />
     </div>
   );

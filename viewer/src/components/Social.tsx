@@ -194,8 +194,8 @@ export function ViewersControl({ social, viewerCount }: { social: RoomSocial; vi
   return (
     <div className="ctrl-group">
       <button className="ctrl-btn ctrl-btn-count" aria-label="Quem está assistindo" title="Quem está assistindo">
-        <UsersIcon size={18} />
-        <span>{total}</span>
+        <UsersIcon size={17} />
+        <span className="ctrl-count">{total}</span>
       </button>
       <div className="ctrl-popover social-popover">
         <span className="ctrl-popover-title">Assistindo agora</span>

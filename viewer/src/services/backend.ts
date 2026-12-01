@@ -103,6 +103,8 @@ export interface RoomInfo {
   hasPassword: boolean;
   settings?: Pick<StreamSettings, "resolution" | "fps" | "quality">;
   viewerCount?: number | null;
+  // De onde o host transmite. Ausente em backend antigo.
+  source?: "desktop" | "web";
 }
 
 // Valida a senha antes de montar o player (token/WS checam de novo no backend).

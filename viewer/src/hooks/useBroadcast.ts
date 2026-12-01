@@ -1,3 +1,4 @@
+import type { FloatingReaction } from "../components/Social";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConnectionState } from "livekit-client";
 import { captureScreen, stopCapture } from "../services/capture";
@@ -31,6 +32,10 @@ export interface BroadcastInfo {
 const STATS_POLL_MS = 2000;
 
 export function useBroadcast() {
+  // Camada social do host pelo navegador: apelidos de quem assiste e reações recentes.
+  const [socialNames, setSocialNames] = useState<string[]>([]);
+  const [reactions, setReactions] = useState<FloatingReaction[]>([]);
+  const reactionId = useRef(0);
   const [state, setState] = useState<BroadcastState>("idle");
   const [info, setInfo] = useState<BroadcastInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +75,15 @@ export function useBroadcast() {
           fps: settings.fps === "auto" ? AUTO_FPS_TARGET : settings.fps,
           onViewerCount: (count) => setInfo((prev) => (prev ? { ...prev, viewerCount: count } : prev)),
           onViewerWarning: (viewerWarning) => setInfo((prev) => (prev ? { ...prev, viewerWarning } : prev)),
+          onSocial: (msg) => {
+            if (msg.event === "presence") {
+              setSocialNames(Array.isArray(msg.viewers) ? msg.viewers : []);
+            } else if (msg.event === "reaction") {
+              const id = reactionId.current++;
+              setReactions((prev) => [...prev.slice(-11), { id, emoji: msg.emoji, nick: msg.nick, lane: Math.random() }]);
+              setTimeout(() => setReactions((prev) => prev.filter((r) => r.id !== id)), 2600);
+            }
+          },
           onRoomClosed: () => {
             void stopRef.current?.().then(() => {
               setError("O servidor encerrou a transmissão porque os espectadores não estavam recebendo vídeo.");
@@ -213,5 +227,5 @@ export function useBroadcast() {
     };
   }, []);
 
-  return { state, info, error, start, stop, optimizeCodec, optimizingCodec };
+  return { state, info, error, start, stop, optimizeCodec, optimizingCodec, socialNames, reactions };
 }

@@ -5,12 +5,15 @@ import { isSoftwareEncoder } from "../services/codecs";
 import { useNow } from "../hooks/useNow";
 import { formatDuration, viewersLabel } from "../utils/format";
 import { CheckIcon, ClockIcon, CopyIcon, EyeIcon } from "./Icons";
+import { FloatingReactions, type FloatingReaction } from "./Social";
 
 interface LiveCardProps {
   info: BroadcastInfo;
   onStop: () => void;
   onOptimizeCodec: () => void;
   optimizingCodec: boolean;
+  socialNames?: string[];
+  reactions?: FloatingReaction[];
 }
 
 // Codecs pesados de codificar por software (AV1/VP9 usam libaom/libvpx) — só esses valem a troca
@@ -35,7 +38,7 @@ const connectionLabel: Record<ConnectionState, string> = {
   [ConnectionState.SignalReconnecting]: "Reconectando...",
 };
 
-export function LiveCard({ info, onStop, onOptimizeCodec, optimizingCodec }: LiveCardProps) {
+export function LiveCard({ info, onStop, onOptimizeCodec, optimizingCodec, socialNames = [], reactions = [] }: LiveCardProps) {
   const [copied, setCopied] = useState(false);
   // Card monta quando a transmissão entra no ar — serve de início pro contador de duração.
   const [startedAt] = useState(() => Date.now());
@@ -66,6 +69,7 @@ export function LiveCard({ info, onStop, onOptimizeCodec, optimizingCodec }: Liv
 
   return (
     <section className="home-card live-card">
+      <FloatingReactions reactions={reactions} />
       <div className="live-top-row">
         <div className={`live-badge ${isLive ? "" : "live-badge-warning"}`}>
           <span className={`live-dot ${isLive ? "" : "live-dot-warning"}`} />
@@ -77,9 +81,15 @@ export function LiveCard({ info, onStop, onOptimizeCodec, optimizingCodec }: Liv
             <ClockIcon size={14} />
             {formatDuration(now - startedAt)}
           </span>
-          <span title="Espectadores">
+          <span title={socialNames.length > 0 ? `Assistindo com apelido:\n${socialNames.join("\n")}` : "Espectadores"}>
             <EyeIcon size={14} />
             {viewersLabel(info.viewerCount)}
+            {socialNames.length > 0 && (
+              <span className="live-viewer-names">
+                · {socialNames.slice(0, 3).join(", ")}
+                {socialNames.length > 3 && ` +${socialNames.length - 3}`}
+              </span>
+            )}
           </span>
         </span>
       </div>

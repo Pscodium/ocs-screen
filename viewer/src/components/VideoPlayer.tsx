@@ -31,6 +31,8 @@ interface VideoPlayerProps {
   viewerCount: number | null;
   // Apelido/reações/quem assiste — só no caminho nativo (o WS de sinalização carrega a camada social).
   social?: RoomSocial;
+  // Falso com host pelo navegador (não tem overlay na tela pra mostrar ping/desenho).
+  pointerSupported?: boolean;
 }
 
 const HIDE_DELAY_MS = 2200;
@@ -47,6 +49,7 @@ export function VideoPlayer({
   startedAt,
   viewerCount,
   social,
+  pointerSupported = true,
 }: VideoPlayerProps) {
   const now = useNow();
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -167,7 +170,7 @@ export function VideoPlayer({
         className="video-element"
       />
 
-      {social && <PointerLayer social={social} tool={pointerTool} videoRef={videoRef} />}
+      {social && pointerSupported && <PointerLayer social={social} tool={pointerTool} videoRef={videoRef} />}
       {social && <FloatingReactions reactions={social.reactions} />}
 
       <div className={`video-top-bar ${controlsVisible ? "" : "video-controls-hidden"}`}>
@@ -210,7 +213,7 @@ export function VideoPlayer({
             <>
               <ViewersControl social={social} viewerCount={viewerCount} />
               <ReactionsControl social={social} />
-              <PointerControl social={social} tool={pointerTool} onToolChange={setPointerTool} />
+              {pointerSupported && <PointerControl social={social} tool={pointerTool} onToolChange={setPointerTool} />}
             </>
           )}
           {stats && (
