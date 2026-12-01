@@ -13,5 +13,5 @@
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["src/renderer/src/**/*", "src/preload/index.ts", "src/preload/env.d.ts"]
+  "include": ["src/renderer/src/**/*", "src/preload/index.ts", "src/preload/clipTypes.ts", "src/preload/env.d.ts"]
 }

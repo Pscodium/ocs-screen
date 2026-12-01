@@ -180,7 +180,7 @@ select {
 }
 
 .update-btn-label {
-  max-width: 220px;
+  max-width: 90px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -294,7 +294,10 @@ select {
 }
 
 .home-page[data-tab="share"] .home-view-watch,
-.home-page[data-tab="watch"] .home-view-share {
+.home-page[data-tab="watch"] .home-view-share,
+.home-page[data-tab="clips"] .home-view-share,
+.home-page[data-tab="clips"] .home-view-watch,
+.home-page:not([data-tab="clips"]) .home-view-clips {
   display: none;
 }
 
@@ -313,6 +316,8 @@ select {
      a coluna estreitava 8px, textos quebravam linha e ficavam mais altos — e ao fechar o conteúdo
      continuava passando da altura por causa dessa quebra, então a barra nunca mais sumia. */
   scrollbar-gutter: stable;
+  /* Nada pode vazar na horizontal: com barra horizontal aparecia o canto branco das duas barras. */
+  overflow-x: hidden;
   background: var(--surface);
   border-right: 1px solid var(--border);
   padding: 0.85rem 1rem 0.9rem;
@@ -322,6 +327,10 @@ select {
 /* Barra só aparece com o mouse em cima (o espaço continua reservado pelo gutter, nada pula). Via
    ::-webkit-scrollbar, não `scrollbar-color` — a propriedade padrão desliga o estilo fino/arredondado
    global (fim do arquivo) e volta pra barra nativa. */
+.setup-sidebar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 .setup-sidebar::-webkit-scrollbar-thumb {
   background: transparent;
 }
@@ -1309,13 +1318,15 @@ select {
 }
 
 /* ---------- Ao vivo agora ---------- */
-.home-view-watch {
+.home-view-watch,
+.home-view-clips {
   height: 100%;
   overflow-y: auto;
   padding: 1.75rem 2rem 2rem;
 }
 
-.home-view-watch > * {
+.home-view-watch > *,
+.home-view-clips > * {
   max-width: 1080px;
   margin-left: auto;
   margin-right: auto;
@@ -2364,4 +2375,88 @@ select {
   width: auto;
   padding: 0.45rem 0.9rem;
   font-size: 0.8rem;
+}
+
+/* ---------- Clipes (experimental) ---------- */
+.clip-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.clip-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.clip-card-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.clip-card-thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.clip-card-play {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: white;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.clip-card-thumb:hover .clip-card-play,
+.clip-card-thumb:focus-visible .clip-card-play {
+  opacity: 1;
+}
+
+.clip-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.7rem 0.85rem 0.2rem;
+  min-width: 0;
+}
+
+.clip-card-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-card-meta {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.clip-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding: 0 0.5rem 0.5rem;
 }

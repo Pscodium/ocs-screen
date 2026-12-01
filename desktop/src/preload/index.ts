@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { ClipFile, ClipSettings, ClipStatus } from "./clipTypes";
+export type { ClipFile, ClipSettings, ClipStatus };
 
 export type RoomSocialMessage =
   | { type: "social"; event: "presence"; viewers: string[]; anonymous: number }
@@ -182,6 +184,31 @@ const api = {
   },
   // Apps silenciados no áudio da transmissão nativa (mixer por app, ver AudioCaptureCore.h) —
   // `setExcluded` salva a preferência e aplica na hora se tiver transmissão no ar.
+  // Clipe dos últimos N segundos (experimental) — ver main/clipRecorder.ts.
+  clip: {
+    getStatus: (): Promise<ClipStatus> => ipcRenderer.invoke("clip:get-status"),
+    updateSettings: (patch: Partial<ClipSettings>): Promise<ClipStatus> => ipcRenderer.invoke("clip:update-settings", patch),
+    save: (): Promise<string | null> => ipcRenderer.invoke("clip:save"),
+    openFolder: (): Promise<void> => ipcRenderer.invoke("clip:open-folder"),
+    list: (): Promise<ClipFile[]> => ipcRenderer.invoke("clip:list"),
+    open: (path: string): Promise<void> => ipcRenderer.invoke("clip:open", path),
+    show: (path: string): Promise<void> => ipcRenderer.invoke("clip:show", path),
+    remove: (path: string): Promise<boolean> => ipcRenderer.invoke("clip:delete", path),
+    onSaved: (callback: (path: string) => void) => {
+      const listener = (_event: IpcRendererEvent, path: string) => callback(path);
+      ipcRenderer.on("clip:saved", listener);
+      return () => {
+        ipcRenderer.removeListener("clip:saved", listener);
+      };
+    },
+    onStatus: (callback: (status: ClipStatus) => void) => {
+      const listener = (_event: IpcRendererEvent, status: ClipStatus) => callback(status);
+      ipcRenderer.on("clip:status", listener);
+      return () => {
+        ipcRenderer.removeListener("clip:status", listener);
+      };
+    },
+  },
   nativeAudio: {
     listApps: (): Promise<AudioAppEntry[]> => ipcRenderer.invoke("native-audio:list-apps"),
     setExcluded: (excludedApps: string[]): Promise<boolean> => ipcRenderer.invoke("native-audio:set-excluded", excludedApps),

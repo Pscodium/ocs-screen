@@ -88,7 +88,7 @@ let hostExit = null;
       if (!line.trim()) continue;
       const m = line.match(/relógio de mídia: startUs=(\d+) wallMs=(\d+)/);
       if (m) wallAnchor = Number(m[2]);
-      if (/\[native-transport|AudioCaptureCore|EncoderCore|TransportCore|capture-core|uncaught|Error/.test(line) || process.env.E2E_ALL_LOGS) hostLog.push(line);
+      if (/\[native-transport|AudioCaptureCore|EncoderCore|TransportCore|capture-core|uncaught|Error|\[clip/.test(line) || process.env.E2E_ALL_LOGS) hostLog.push(line);
     }
   };
   app.process().stdout.on("data", collect);
@@ -103,6 +103,8 @@ let hostExit = null;
   // fluxo normal, onde a transmissão no ar desmonta o seletor) e isso derruba a duplicação DXGI.
   await win.click(".nav-tab >> nth=1").catch(() => {});
   await new Promise((r) => setTimeout(r, 1000));
+  // CLIP=1 liga o clipe experimental (buffer contínuo) — CLIP ausente/0 força desligado (linha de base).
+  await win.evaluate((on) => window.screenshare.clip?.updateSettings({ enabled: on }), process.env.CLIP === "1").catch(() => {});
   const ok = await win.evaluate((args) => window.screenshare.nativeTransport.start(args), {
     roomId: room.roomId,
     backendUrl: BACKEND,
@@ -242,6 +244,21 @@ let hostExit = null;
   }
 
   for (const p of [page, ...extraPages]) await p.evaluate(MEASURE);
+  // CPU do host (todos os processos do app, % de UM núcleo somado) amostrado 1x/s durante a medição.
+  // CLIP_SAVE_AT=<s>: salva um clipe NO MEIO da medição (mede o soluço do mux na transmissão).
+  if (process.env.CLIP === "1" && process.env.CLIP_SAVE_AT) {
+    setTimeout(async () => {
+      const t0 = Date.now();
+      const p = await win.evaluate(() => window.screenshare.clip.save()).catch((e) => String(e));
+      console.log(`clip salvo durante a medição: ${p} (${Date.now() - t0}ms)`);
+    }, Number(process.env.CLIP_SAVE_AT) * 1000);
+  }
+  const cpuSamples = [];
+  const cpuTimer = setInterval(async () => {
+    try {
+      cpuSamples.push(await app.evaluate(({ app: a }) => a.getAppMetrics().reduce((acc, m) => acc + m.cpu.percentCPUUsage, 0)));
+    } catch {}
+  }, 1000);
 
   if (process.env.ACK_DELAY_TEST) {
     const presented = () => page.evaluate(() => window.__m.intervals.length);
@@ -295,6 +312,7 @@ let hostExit = null;
     const st = ivx.filter((x) => x > (1000 / FPS) * 2.5).length;
     console.log(`viewer${i + 1}: fps=${(ivx.length / (ivx.reduce((a, b) => a + b, 0) / 1000)).toFixed(1)} stutters=${st} latencyP50=${lx[Math.floor(lx.length / 2)]?.toFixed(1)}ms p95=${lx[Math.floor(0.95 * (lx.length - 1))]?.toFixed(1)}ms`);
   }
+  clearInterval(cpuTimer);
   const m = await page.evaluate(() => window.__m);
   const expected = 1000 / FPS;
   const iv = m.intervals.slice(30);
@@ -329,6 +347,7 @@ let hostExit = null;
         return { p50: pct(j, 0.5), p95: pct(j, 0.95), p99: pct(j, 0.99) };
       })(),
       // latência no último quarto da medição (regime, sem o transitório do começo)
+      hostCpuPct: cpuSamples.length > 2 ? (cpuSamples.slice(2).reduce((a, b) => a + b, 0) / (cpuSamples.length - 2)).toFixed(1) : null,
       latencyLastQuarterP50Ms: (() => {
         const tail = [];
         const from = Math.floor(m.mediaTimes.length * 0.75);
@@ -355,6 +374,14 @@ let hostExit = null;
   console.log("--- host (últimas linhas) ---\n" + hostLog.slice(-8).join("\n"));
   console.log("--- viewer erros ---\n" + viewerLogs.filter((l) => l.startsWith("error")).slice(-5).join("\n"));
 
+  if (process.env.CLIP === "1") {
+    const t0 = Date.now();
+    const st = await win.evaluate(() => window.screenshare.clip.getStatus());
+    console.log(`clip status: recording=${st.recording} buffered=${st.bufferedSec.toFixed(1)}s atalho=${st.settings.shortcut} registrado=${st.shortcutRegistered} erro=${st.lastError}`);
+    const clipPath = await win.evaluate(() => window.screenshare.clip.save());
+    console.log(`clip salvo: ${clipPath} (${Date.now() - t0}ms)`);
+    console.log(hostLog.filter((l) => l.includes("[clip")).slice(-3).join("\n"));
+  }
   if (process.env.E2E_HOST_LOG) require("fs").writeFileSync(process.env.E2E_HOST_LOG, hostLog.join("\n"));
   await browser.close();
   await win.evaluate(() => window.screenshare.nativeTransport.stop());
