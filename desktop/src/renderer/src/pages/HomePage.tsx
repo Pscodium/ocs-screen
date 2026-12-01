@@ -8,6 +8,7 @@ import { AccessOptions, type AccessSettings, defaultAccessSettings } from "../co
 import type { useBroadcast } from "../hooks/useBroadcast";
 import type { useActiveRooms } from "../hooks/useActiveRooms";
 import type { CaptureSource } from "../../../preload/index";
+import type { RoomAccess } from "../services/backend";
 import {
   AUTO_FPS_TARGET,
   RESOLUTION_CONSTRAINTS,
@@ -38,24 +39,25 @@ function ProfileSummary({ settings }: { settings: StreamSettings }) {
   const gbPerHour = (mbps * 3600) / 8 / 1000;
 
   return (
-    <div className="profile-summary">
-      <span className="profile-summary-name">
+    <p
+      className="profile-summary"
+      title={`Perfil ${approx}${height}p${fps} — bitrate máximo e upload estimado por hora de transmissão`}
+    >
+      <strong>
         {approx}
         {height}p{fps}
+      </strong>
+      <span aria-hidden="true">·</span>
+      <span>
+        até {approx}
+        {mbps.toFixed(1)} Mbps
       </span>
-      <div className="profile-summary-rows">
-        <span>Bitrate máximo</span>
-        <strong>
-          {approx}
-          {mbps.toFixed(1)} Mbps
-        </strong>
-        <span>Upload por hora</span>
-        <strong>
-          até {approx}
-          {gbPerHour.toFixed(1)} GB
-        </strong>
-      </div>
-    </div>
+      <span aria-hidden="true">·</span>
+      <span>
+        {approx}
+        {gbPerHour.toFixed(1)} GB/h
+      </span>
+    </p>
   );
 }
 
@@ -177,6 +179,33 @@ function ProfileSettings({ nickname, onNicknameChange, announceName, onAnnounceN
   );
 }
 
+// Abriu um colapsável: rola a sidebar suave até o fim. Conteúdo que carrega depois (lista de apps do Áudio) faz o colapsável
+// crescer — por ~2s após abrir, rola de novo a cada mudança de altura.
+const REVEAL_FOLLOW_MS = 2000;
+
+function revealOnOpen(details: HTMLDetailsElement): boolean {
+  if (details.open) {
+    const reveal = () => {
+      if (!details.open) return;
+      // Rola até o FIM da sidebar (não só até o colapsável): os colapsáveis ficam no rodapé, então
+      // assim os de baixo continuam à vista.
+      const sidebar = details.closest<HTMLElement>(".setup-sidebar");
+      if (sidebar) sidebar.scrollTo({ top: sidebar.scrollHeight, behavior: "smooth" });
+      else details.scrollIntoView({ behavior: "smooth", block: "end" });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
+    let lastHeight = details.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      if (details.offsetHeight === lastHeight) return;
+      lastHeight = details.offsetHeight;
+      reveal();
+    });
+    observer.observe(details);
+    setTimeout(() => observer.disconnect(), REVEAL_FOLLOW_MS);
+  }
+  return details.open;
+}
+
 // Mesmas regras do backend (`normalizeSlug`/`isValidSlug`): minúsculas, números e hífen, 3–32.
 function userNameToSlug(name: string): string {
   return name
@@ -202,6 +231,7 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
   const [access, setAccess] = useState<AccessSettings>(defaultAccessSettings);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
   const [nickname, setNickname] = useState(() => readStored(NICKNAME_KEY));
   const [announceName, setAnnounceName] = useState(() => readStored(ANNOUNCE_NAME_KEY) === "1");
   const handleNicknameChange = useCallback((value: string) => {
@@ -209,9 +239,22 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
     writeStored(NICKNAME_KEY, value);
   }, []);
   const [pickedId, setPickedId] = useState<string | null>(null);
+  // Última transmissão desta sessão do app — "Voltar a transmitir" reabre no MESMO link (o nome da
+  // sala vira o slug, mesmo quando foi gerado automaticamente) com a mesma fonte e configurações.
+  // Espectadores que ficaram na página reconectam sozinhos (viewer compara o `createdAt` da sala).
+  const [lastSession, setLastSession] = useState<{
+    settings: StreamSettings;
+    source: CaptureSource;
+    roomId: string | null;
+    access: RoomAccess;
+  } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const { state, info, error, start, stop, swapSource, swapping, optimizeCodec, optimizingCodec, toggleCursor } =
     broadcast;
+
+  if (state === "live" && info && lastSession && lastSession.roomId !== info.roomId) {
+    setLastSession({ ...lastSession, roomId: info.roomId });
+  }
 
   if (state === "live" && info) {
     return (
@@ -240,11 +283,28 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
     }
     setFormError(null);
     setPickedId(source.id);
-    start(settings, source, effectiveSlug, {
+    const roomAccess = {
       isPrivate: access.isPrivate,
       password: access.usePassword ? access.password : undefined,
       hostName: announceName ? nickname.trim() || undefined : undefined,
-    });
+    };
+    setLastSession({ settings, source, roomId: null, access: roomAccess });
+    start(settings, source, effectiveSlug, roomAccess);
+  };
+
+  const resumeLast = () => {
+    if (starting || !lastSession?.roomId) return;
+    setFormError(null);
+    setPickedId(lastSession.source.id);
+    // Nome de sala escolhido = slug (minúsculas); ID gerado (com maiúsculas) não passa como slug —
+    // vai como `resumeRoomId`.
+    const isSlug = /^[a-z0-9-]{3,32}$/.test(lastSession.roomId);
+    start(
+      lastSession.settings,
+      lastSession.source,
+      isSlug ? lastSession.roomId : undefined,
+      isSlug ? lastSession.access : { ...lastSession.access, resumeRoomId: lastSession.roomId },
+    );
   };
 
   const shownError = formError ?? (state === "error" ? error : null);
@@ -311,7 +371,7 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
             <details
               className="setup-section setup-advanced"
               open={configOpen}
-              onToggle={(e) => setConfigOpen((e.target as HTMLDetailsElement).open)}
+              onToggle={(e) => setConfigOpen(revealOnOpen(e.currentTarget))}
             >
               <summary className="setup-section-title setup-advanced-summary">Configuração</summary>
               <div className="setup-advanced-body">
@@ -331,19 +391,24 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
             <details
               className="setup-section setup-advanced"
               open={advancedOpen}
-              onToggle={(e) => setAdvancedOpen((e.target as HTMLDetailsElement).open)}
+              onToggle={(e) => setAdvancedOpen(revealOnOpen(e.currentTarget))}
             >
               <summary className="setup-section-title setup-advanced-summary">Avançado</summary>
               <div className="setup-advanced-body">
                 <SettingsAdvanced settings={settings} onChange={setSettings} />
-                {settings.nativeTransport && (
-                  <div className="setup-subsection">
-                    <h4 className="setup-subsection-title">Áudio da transmissão</h4>
-                    {advancedOpen && <AudioAppsSettings />}
-                  </div>
-                )}
               </div>
             </details>
+
+            {settings.nativeTransport && (
+              <details
+                className="setup-section setup-advanced"
+                open={audioOpen}
+                onToggle={(e) => setAudioOpen(revealOnOpen(e.currentTarget))}
+              >
+                <summary className="setup-section-title setup-advanced-summary">Áudio</summary>
+                <div className="setup-advanced-body">{audioOpen && <AudioAppsSettings />}</div>
+              </details>
+            )}
           </fieldset>
         </aside>
 
@@ -355,6 +420,16 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
           onPick={handlePick}
           footer={
             <div className="source-browser-footer">
+              {lastSession?.roomId && !starting && (
+                <div className="resume-bar">
+                  <span className="resume-bar-text">
+                    Última transmissão: <strong>/s/{lastSession.roomId}</strong> · {lastSession.source.name}
+                  </span>
+                  <button className="btn-primary resume-bar-btn" onClick={resumeLast}>
+                    Voltar a transmitir
+                  </button>
+                </div>
+              )}
               {shownError ? (
                 <p className="error-text">{shownError}</p>
               ) : (

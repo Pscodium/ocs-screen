@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConnectionState } from "livekit-client";
 import type { BroadcastInfo } from "../hooks/useBroadcast";
 import { SourcePicker } from "./SourcePicker";
 import { isSoftwareEncoder } from "../services/codecs";
-import type { CaptureSource } from "../../../preload/index";
+import type { CaptureSource, RoomSocialMessage } from "../../../preload/index";
 import { useNow } from "../hooks/useNow";
 import { LivePreview } from "./LivePreview";
 import { formatDuration, viewersLabel } from "../utils/format";
@@ -17,6 +17,7 @@ import {
   EyeIcon,
   EyeOffIcon,
   LockIcon,
+  PingIcon,
   StopIcon,
   SwapIcon,
   VolumeIcon,
@@ -62,6 +63,49 @@ function compactResolution(resolution: string): string {
   return `${height}p`;
 }
 
+// Ping/desenho/reações dos espectadores — escolha do host lembrada neste PC.
+type InteractionLevel = "off" | "low" | "normal";
+const INTERACTIONS_KEY = "ocs.interactions";
+const NEXT_LEVEL: Record<InteractionLevel, InteractionLevel> = { normal: "low", low: "off", off: "normal" };
+const LEVEL_TITLE: Record<InteractionLevel, string> = {
+  normal: "Espectadores podem dar ping, desenhar e reagir (até 3 pings a cada 2s). Clique pra limitar.",
+  low: "Interações limitadas: 1 ping a cada 3s por espectador. Clique pra bloquear.",
+  off: "Interações bloqueadas: sem ping, desenho nem reações. Clique pra liberar.",
+};
+
+function readInteractions(): InteractionLevel {
+  try {
+    const v = localStorage.getItem(INTERACTIONS_KEY);
+    return v === "off" || v === "low" ? v : "normal";
+  } catch {
+    return "normal";
+  }
+}
+
+const REACTION_LIFETIME_MS = 2600;
+const MAX_FLOATING_REACTIONS = 12;
+
+// Camada social da sala (backend nativeWsRelay.ts): quem assiste com apelido + reações dos
+// espectadores, que sobem no canto do widget.
+function useHostSocial(enabled: boolean) {
+  const [named, setNamed] = useState<string[]>([]);
+  const [reactions, setReactions] = useState<{ id: number; emoji: string; nick: string; lane: number }[]>([]);
+  const nextId = useRef(0);
+  useEffect(() => {
+    if (!enabled) return;
+    return window.screenshare.nativeTransport.onSocial((msg: RoomSocialMessage) => {
+      if (msg.event === "presence") {
+        setNamed(Array.isArray(msg.viewers) ? msg.viewers : []);
+      } else if (msg.event === "reaction") {
+        const id = nextId.current++;
+        setReactions((prev) => [...prev.slice(-(MAX_FLOATING_REACTIONS - 1)), { id, emoji: msg.emoji, nick: msg.nick, lane: Math.random() }]);
+        setTimeout(() => setReactions((prev) => prev.filter((r) => r.id !== id)), REACTION_LIFETIME_MS);
+      }
+    });
+  }, [enabled]);
+  return { named, reactions };
+}
+
 const connectionLabel: Record<ConnectionState, string> = {
   [ConnectionState.Connected]: "Ao vivo",
   [ConnectionState.Connecting]: "Conectando",
@@ -92,6 +136,16 @@ export function LiveCard({
   // Preview só existe no pipeline nativo (miniatura da textura de captura, ver LivePreview).
   const [previewOn, setPreviewOn] = useState(readPreviewPref);
   const showPreview = previewOn && info.nativeMode;
+  const social = useHostSocial(info.nativeMode);
+  const [interactions, setInteractions] = useState(readInteractions);
+  useEffect(() => {
+    if (info.nativeMode) void window.screenshare.nativeTransport.setInteractions(interactions);
+    try {
+      localStorage.setItem(INTERACTIONS_KEY, interactions);
+    } catch {
+      // sem storage — vale só nesta sessão do app
+    }
+  }, [interactions, info.nativeMode]);
 
   // A janela do widget cresce/encolhe com o preview (main `window:set-widget-preview`).
   useEffect(() => {
@@ -158,10 +212,6 @@ export function LiveCard({
           <span className="live-dot" />
           {connectionLabel[info.connectionState]}
         </span>
-        <span className="live-timer" title="Tempo no ar">
-          <ClockIcon size={13} />
-          {formatDuration(now - startedAt)}
-        </span>
         <div className="live-actions">
           {info.nativeMode && (
             <button
@@ -184,6 +234,16 @@ export function LiveCard({
               <CursorIcon size={15} off={!info.cursorEnabled} />
             </button>
           )}
+          {info.nativeMode && (
+            <button
+              className={`icon-btn ${interactions === "off" ? "icon-btn-off" : ""}`}
+              onClick={() => setInteractions(NEXT_LEVEL[interactions])}
+              title={LEVEL_TITLE[interactions]}
+              aria-label={LEVEL_TITLE[interactions]}
+            >
+              <PingIcon size={15} level={interactions} />
+            </button>
+          )}
           <button
             className={`icon-btn ${swapping ? "icon-btn-spinning" : ""}`}
             onClick={() => setPickerOpen(true)}
@@ -203,6 +263,10 @@ export function LiveCard({
       <div className="live-room">
         <span className="live-room-name" title={info.roomId}>
           {info.roomId}
+        </span>
+        <span className="live-timer" title="Tempo no ar">
+          <ClockIcon size={12} />
+          {formatDuration(now - startedAt)}
         </span>
         <span className="live-room-chips">
           {info.hasPassword && (
@@ -262,9 +326,22 @@ export function LiveCard({
       </div>
 
       <div className="live-foot">
-        <span className="live-viewers" title="Espectadores conectados">
+        <span
+          className="live-viewers"
+          title={
+            social.named.length > 0
+              ? `Assistindo com apelido:\n${social.named.join("\n")}`
+              : "Espectadores conectados"
+          }
+        >
           <EyeIcon size={13} />
           {viewersLabel(info.viewerCount)}
+          {social.named.length > 0 && (
+            <span className="live-viewers-names">
+              · {social.named.slice(0, 2).join(", ")}
+              {social.named.length > 2 && ` +${social.named.length - 2}`}
+            </span>
+          )}
         </span>
         <span className="live-foot-right">
           {info.packetLossPercent > 0 && (
@@ -332,6 +409,15 @@ export function LiveCard({
           </div>
         </dl>
       )}
+
+      <div className="live-reactions" aria-hidden="true">
+        {social.reactions.map((r) => (
+          <span key={r.id} className="live-reaction" style={{ right: `${6 + r.lane * 18}%` }}>
+            <span className="live-reaction-emoji">{r.emoji}</span>
+            <span className="live-reaction-nick">{r.nick}</span>
+          </span>
+        ))}
+      </div>
 
       {pickerOpen && (
         <SourcePicker

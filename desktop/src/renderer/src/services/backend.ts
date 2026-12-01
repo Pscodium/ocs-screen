@@ -50,6 +50,9 @@ export interface RoomAccess {
   password?: string;
   // Opt-in (aba "Configuração"): apelido mostrado no aviso do Discord. Ausente = aviso sem nome.
   hostName?: string;
+  // "Voltar a transmitir" numa sala de ID gerado (não é slug válido — tem maiúsculas): o backend
+  // reabre no mesmo ID se estiver livre. Backend antigo ignora (aí o link muda).
+  resumeRoomId?: string;
 }
 
 export async function createRoom(
@@ -64,6 +67,7 @@ export async function createRoom(
     body: JSON.stringify({
       settings,
       slug: slug || undefined,
+      resumeRoomId: access.resumeRoomId,
       nativeMode,
       isPrivate: access.isPrivate,
       password: access.password || undefined,

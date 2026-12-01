@@ -3,6 +3,15 @@ import type { StreamStats } from "../hooks/useRoomStream";
 import { PLAYOUT_DELAY_MAX_MS } from "../hooks/useRoomStream";
 import { useNow } from "../hooks/useNow";
 import { formatDuration } from "../utils/format";
+import {
+  FloatingReactions,
+  PointerControl,
+  PointerLayer,
+  ReactionsControl,
+  ViewersControl,
+  type PointerTool,
+  type RoomSocial,
+} from "./Social";
 import { EyeIcon, FullscreenIcon, QualityIcon, SlidersIcon, StatsIcon, VolumeIcon } from "./Icons";
 
 interface VideoPlayerProps {
@@ -20,6 +29,10 @@ interface VideoPlayerProps {
   // Início da sala (backend) — base do contador de tempo ao vivo.
   startedAt: number | null;
   viewerCount: number | null;
+  // Apelido/reações/quem assiste — só no caminho nativo (o WS de sinalização carrega a camada social).
+  social?: RoomSocial;
+  // Falso com host pelo navegador (não tem overlay na tela pra mostrar ping/desenho).
+  pointerSupported?: boolean;
 }
 
 const HIDE_DELAY_MS = 2200;
@@ -35,6 +48,8 @@ export function VideoPlayer({
   roomId,
   startedAt,
   viewerCount,
+  social,
+  pointerSupported = true,
 }: VideoPlayerProps) {
   const now = useNow();
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -47,6 +62,7 @@ export function VideoPlayer({
 
   const [containerRef, setContainerRef] = useState<HTMLDivElement | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+  const [pointerTool, setPointerTool] = useState<PointerTool>("none");
   const [volume, setVolume] = useState(0);
   // Começa mudo de propósito: o navegador bloqueia autoplay com som sem gesto do usuário —
   // começar já "desmutado" mostra 🔊 mas não toca nada até alguma interação, o que confunde
@@ -154,6 +170,9 @@ export function VideoPlayer({
         className="video-element"
       />
 
+      {social && pointerSupported && <PointerLayer social={social} tool={pointerTool} videoRef={videoRef} />}
+      {social && <FloatingReactions reactions={social.reactions} />}
+
       <div className={`video-top-bar ${controlsVisible ? "" : "video-controls-hidden"}`}>
         <span className="video-room-name">{roomId}</span>
         {stats && (
@@ -181,7 +200,7 @@ export function VideoPlayer({
               {formatDuration(now - startedAt)}
             </span>
           )}
-          {viewerCount !== null && (
+          {viewerCount !== null && !social && (
             <span className="video-info-item" title="Espectadores">
               <EyeIcon size={15} />
               {viewerCount}
@@ -190,6 +209,13 @@ export function VideoPlayer({
         </div>
 
         <div className="video-controls-actions">
+          {social && (
+            <>
+              <ViewersControl social={social} viewerCount={viewerCount} />
+              <ReactionsControl social={social} />
+              {pointerSupported && <PointerControl social={social} tool={pointerTool} onToolChange={setPointerTool} />}
+            </>
+          )}
           {stats && (
             <div className="ctrl-group">
               <button

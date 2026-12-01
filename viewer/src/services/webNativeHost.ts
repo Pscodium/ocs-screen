@@ -1,4 +1,5 @@
 import { fetchIceServers, getHostSecret, type IceServerDescriptor } from "./backend";
+import type { SocialMessage } from "../hooks/useNativeStream";
 import { newTelemetrySessionId, selectedCandidateInfo, sendTelemetry, type TelemetryData } from "./telemetry";
 
 // Host WEB falando o MESMO protocolo do transporte nativo do app desktop (ver
@@ -63,6 +64,8 @@ export interface WebNativeHostOptions {
   onViewerWarning?: (message: string | null) => void;
   // Backend encerrou a sala (código 4410: transmissão travada ou encerrada pelo painel).
   onRoomClosed?: () => void;
+  // Camada social (backend nativeWsRelay.ts): quem assiste com apelido e reações.
+  onSocial?: (msg: SocialMessage) => void;
 }
 
 interface ViewerSession {
@@ -544,6 +547,10 @@ export class WebNativeHost {
     try {
       msg = JSON.parse(event.data as string);
     } catch {
+      return;
+    }
+    if (msg.type === "social") {
+      this.opts.onSocial?.(msg as unknown as SocialMessage);
       return;
     }
     const { viewerId } = msg;

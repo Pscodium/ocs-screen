@@ -17,7 +17,7 @@ import { isAppVersionSupported } from "./app.js";
 import { getNativeViewerCount, registerHostSocket, registerViewerSocket, ROOM_CLOSED_CODE } from "../services/nativeWsRelay.js";
 import { getIceServers } from "../services/turn.js";
 import { notifyStreamStarted } from "../services/discordNotify.js";
-import { generateIdentity, isValidSlug, normalizeSlug } from "../utils/ids.js";
+import { generateIdentity, isGeneratedRoomId, isValidSlug, normalizeSlug } from "../utils/ids.js";
 import type {
   CreateRoomRequest,
   RoomSource,
@@ -127,6 +127,11 @@ export async function roomRoutes(app: FastifyInstance): Promise<void> {
       if (!isValidSlug(slug)) {
         return reply.code(400).send({ error: "invalid_slug" });
       }
+    }
+    // App ≥ 1.7.0, "Voltar a transmitir": reabre no MESMO ID gerado de uma sala que já acabou (o link
+    // que os espectadores têm). Só vale se estiver livre — mesmas regras de colisão do slug.
+    else if (isGeneratedRoomId(request.body?.resumeRoomId)) {
+      slug = request.body.resumeRoomId;
     }
 
     const password = request.body?.password;

@@ -103,6 +103,8 @@ export interface RoomInfo {
   hasPassword: boolean;
   settings?: Pick<StreamSettings, "resolution" | "fps" | "quality">;
   viewerCount?: number | null;
+  // De onde o host transmite. Ausente em backend antigo.
+  source?: "desktop" | "web";
 }
 
 // Valida a senha antes de montar o player (token/WS checam de novo no backend).
@@ -133,6 +135,20 @@ export async function roomExists(roomId: string): Promise<boolean | null> {
     const res = await fetch(`${backendUrl}/rooms/${roomId}`);
     if (res.status === 404) return false;
     return res.ok ? true : null;
+  } catch {
+    return null;
+  }
+}
+
+// Instante de criação da sala (identifica a "encarnação" dela: host encerrou e abriu de novo no mesmo
+// link = createdAt novo). false = sala não existe, null = não deu pra saber (rede).
+export async function roomCreatedAt(roomId: string): Promise<number | false | null> {
+  try {
+    const res = await fetch(`${backendUrl}/rooms/${roomId}`);
+    if (res.status === 404) return false;
+    if (!res.ok) return null;
+    const data = (await res.json()) as { createdAt?: unknown };
+    return typeof data.createdAt === "number" ? data.createdAt : null;
   } catch {
     return null;
   }

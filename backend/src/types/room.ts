@@ -40,6 +40,8 @@ export type RoomSource = "desktop" | "web";
 export interface CreateRoomRequest {
   settings?: Partial<RoomSettings>;
   slug?: string;
+  // ID gerado de uma sala que já acabou — "Voltar a transmitir" reabre no mesmo link (ver rotas).
+  resumeRoomId?: string;
   nativeMode?: boolean;
   isPrivate?: boolean;
   password?: string;

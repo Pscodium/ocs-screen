@@ -3,15 +3,17 @@ import { Link, useParams } from "react-router-dom";
 import { ConnectionState } from "livekit-client";
 import { useRoomStream } from "../hooks/useRoomStream";
 import { useNativeStream } from "../hooks/useNativeStream";
-import { fetchRoomInfo, roomExists, verifyRoomPassword } from "../services/backend";
+import { fetchRoomInfo, roomCreatedAt, verifyRoomPassword } from "../services/backend";
 import { useRoomPresence } from "../hooks/useRoomPresence";
 import { VideoPlayer } from "../components/VideoPlayer";
+import { useRoomSocial, type RoomSocial } from "../components/Social";
 
 export function WatchPage() {
   const { roomId } = useParams<{ roomId: string }>();
 
   const [attempt, setAttempt] = useState(0);
-  const [ended, setEnded] = useState(false);
+  // Sala que acabou: `createdAt` dela (null = desconhecido) — o reingresso espera uma sala NOVA.
+  const [ended, setEnded] = useState<{ createdAt: number | null } | null>(null);
 
   useEffect(() => {
     if (!roomId) return;
@@ -27,31 +29,34 @@ export function WatchPage() {
     return (
       <EndedScreen
         roomId={roomId}
+        endedCreatedAt={ended.createdAt}
         onBack={() => {
-          setEnded(false);
+          setEnded(null);
           setAttempt((n) => n + 1);
         }}
       />
     );
 
-  return <WatchRoomGate key={attempt} roomId={roomId} onEnded={() => setEnded(true)} />;
+  return <WatchRoomGate key={attempt} roomId={roomId} onEnded={(createdAt) => setEnded({ createdAt })} />;
 }
 
-const REJOIN_POLL_MS = 5000;
+const REJOIN_POLL_MS = 3000;
 
 // Transmissão encerrada: fica consultando a sala e reconecta sozinho quando o host voltar no mesmo
-// link (comum com o nome de sala lembrado). Só aceita "voltou" depois de ver a sala sumir pelo menos
-// uma vez — logo após encerrar a sala ainda pode existir por um instante e reentraria na sala morta.
-function EndedScreen({ roomId, onBack }: { roomId: string; onBack: () => void }) {
+// link (comum com o nome de sala lembrado). "Voltou" = sala existe com `createdAt` diferente da que
+// acabou (ou existe depois de ter sumido) — logo após encerrar a sala velha ainda pode existir por um
+// instante e reentraria na sala morta. Antes só valia "sumiu e voltou": host que reabria em menos
+// de um ciclo de consulta nunca era visto sumindo e o espectador ficava preso até dar F5.
+function EndedScreen({ roomId, endedCreatedAt, onBack }: { roomId: string; endedCreatedAt: number | null; onBack: () => void }) {
   useEffect(() => {
     let cancelled = false;
     let seenGone = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = async () => {
-      const exists = await roomExists(roomId);
+      const createdAt = await roomCreatedAt(roomId);
       if (cancelled) return;
-      if (exists === false) seenGone = true;
-      else if (exists === true && seenGone) {
+      if (createdAt === false) seenGone = true;
+      else if (createdAt !== null && (seenGone || (endedCreatedAt !== null && createdAt !== endedCreatedAt))) {
         onBack();
         return;
       }
@@ -81,8 +86,10 @@ function EndedScreen({ roomId, onBack }: { roomId: string; onBack: () => void })
 // Precisa saber `nativeMode` (ver docs/NATIVE_CAPTURE.md Fase 4) ANTES de escolher entre
 // useRoomStream (LiveKit) e useNativeStream (RTCPeerConnection cru) — os dois falam protocolos de
 // sinalização diferentes, não dá pra tentar um e cair pro outro depois de já ter começado.
-function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: () => void }) {
+function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: (createdAt: number | null) => void }) {
   const [nativeMode, setNativeMode] = useState<boolean | null>(null);
+  // Ping/desenho precisam do app desktop no host (overlay na tela dele) — host pelo navegador não tem.
+  const [pointerSupported, setPointerSupported] = useState(true);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [password, setPassword] = useState<string | undefined>(undefined);
   const [gateError, setGateError] = useState<string | null>(null);
@@ -94,6 +101,7 @@ function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: () => voi
         if (cancelled) return;
         setNeedsPassword(info.hasPassword);
         setNativeMode(info.nativeMode);
+        setPointerSupported(info.source !== "web");
       })
       .catch((err) => {
         if (!cancelled) setGateError(err instanceof Error ? err.message : "Erro ao conectar.");
@@ -107,7 +115,7 @@ function WatchRoomGate({ roomId, onEnded }: { roomId: string; onEnded: () => voi
   if (nativeMode === null) return <StatusMessage text="Conectando à transmissão..." overlay />;
   if (needsPassword && password === undefined) return <PasswordGate roomId={roomId} onUnlock={setPassword} />;
   return nativeMode ? (
-    <NativeWatchRoom roomId={roomId} password={password} onEnded={onEnded} />
+    <NativeWatchRoom roomId={roomId} password={password} onEnded={onEnded} pointerSupported={pointerSupported} />
   ) : (
     <WatchRoom roomId={roomId} password={password} onEnded={onEnded} />
   );
@@ -162,9 +170,20 @@ function PasswordGate({ roomId, onUnlock }: { roomId: string; onUnlock: (passwor
   );
 }
 
-function NativeWatchRoom({ roomId, password, onEnded }: { roomId: string; password?: string; onEnded: () => void }) {
-  const { videoRef, phase, connectionState, error, stats, hasAudio, playoutDelayMs, setPlayoutDelayMs, quality, setQuality } =
+function NativeWatchRoom({
+  roomId,
+  password,
+  onEnded,
+  pointerSupported,
+}: {
+  roomId: string;
+  password?: string;
+  onEnded: (createdAt: number | null) => void;
+  pointerSupported: boolean;
+}) {
+  const { videoRef, phase, connectionState, error, stats, hasAudio, playoutDelayMs, setPlayoutDelayMs, quality, setQuality, social } =
     useNativeStream(roomId, password);
+  const roomSocial = useRoomSocial(social);
   return (
     <WatchRoomView
       phase={phase}
@@ -177,13 +196,15 @@ function NativeWatchRoom({ roomId, password, onEnded }: { roomId: string; passwo
       setPlayoutDelayMs={setPlayoutDelayMs}
       quality={quality}
       setQuality={setQuality}
+      social={roomSocial}
+      pointerSupported={pointerSupported}
       roomId={roomId}
       onEnded={onEnded}
     />
   );
 }
 
-function WatchRoom({ roomId, password, onEnded }: { roomId: string; password?: string; onEnded: () => void }) {
+function WatchRoom({ roomId, password, onEnded }: { roomId: string; password?: string; onEnded: (createdAt: number | null) => void }) {
   const { videoRef, phase, connectionState, error, stats, hasAudio, playoutDelayMs, setPlayoutDelayMs } =
     useRoomStream(roomId, password);
   return (
@@ -213,14 +234,17 @@ function WatchRoomView({
   setPlayoutDelayMs,
   quality,
   setQuality,
+  social,
+  pointerSupported,
   roomId,
   onEnded,
-}: ReturnType<typeof useRoomStream> &
-  Partial<Pick<ReturnType<typeof useNativeStream>, "quality" | "setQuality">> & { roomId: string; onEnded: () => void }) {
+}: ReturnType<typeof useRoomStream> & { social?: RoomSocial; pointerSupported?: boolean } &
+  Partial<Pick<ReturnType<typeof useNativeStream>, "quality" | "setQuality">> & { roomId: string; onEnded: (createdAt: number | null) => void }) {
   const presence = useRoomPresence(roomId);
 
   useEffect(() => {
-    if (phase === "ended") onEnded();
+    if (phase === "ended") onEnded(presence.createdAt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, onEnded]);
 
   if (phase === "error") return <StatusMessage text={error ?? "Erro ao conectar."} />;
@@ -244,6 +268,8 @@ function WatchRoomView({
         roomId={roomId}
         startedAt={presence.createdAt}
         viewerCount={presence.viewerCount}
+        social={social}
+        pointerSupported={pointerSupported}
       />
     </div>
   );

@@ -121,7 +121,7 @@ export function HomePage() {
   const passwordMissing = usePassword && password.trim() === "";
   const [tab, setTab] = useState<Tab>("share");
   const [roomCount, setRoomCount] = useState<number | null>(null);
-  const { state, info, error, start, stop, optimizeCodec, optimizingCodec } = useBroadcast();
+  const { state, info, error, start, stop, optimizeCodec, optimizingCodec, socialNames, reactions } = useBroadcast();
   const isLive = state === "live" && info !== null;
 
   // Ao vivo: título da aba mostra o estado e fechar/recarregar a aba pede confirmação — fechar
@@ -190,7 +190,14 @@ export function HomePage() {
         </section>
 
         {isLive ? (
-          <LiveCard info={info} onStop={stop} onOptimizeCodec={optimizeCodec} optimizingCodec={optimizingCodec} />
+          <LiveCard
+            info={info}
+            onStop={stop}
+            onOptimizeCodec={optimizeCodec}
+            optimizingCodec={optimizingCodec}
+            socialNames={socialNames}
+            reactions={reactions}
+          />
         ) : (
           <section className="home-card home-panel-room">
             <h2 className="home-panel-title">Sala</h2>

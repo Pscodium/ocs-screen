@@ -122,3 +122,30 @@ export const FullscreenIcon = ({ exit, ...p }: P & { exit?: boolean }) => (
     )}
   </Icon>
 );
+
+export const SmileIcon = (p: P) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="10" />
+    <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+    <line x1="9" y1="9" x2="9.01" y2="9" />
+    <line x1="15" y1="9" x2="15.01" y2="9" />
+  </Icon>
+);
+
+export const UsersIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="4" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </Icon>
+);
+
+
+export const PingIcon = (p: P) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="2.5" />
+    <circle cx="12" cy="12" r="6" />
+    <circle cx="12" cy="12" r="9.5" />
+  </Icon>
+);
