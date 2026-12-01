@@ -3,6 +3,7 @@ import type { StreamStats } from "../hooks/useRoomStream";
 import { PLAYOUT_DELAY_MAX_MS } from "../hooks/useRoomStream";
 import { useNow } from "../hooks/useNow";
 import { formatDuration } from "../utils/format";
+import { FloatingReactions, ReactionsControl, ViewersControl, type RoomSocial } from "./Social";
 import { EyeIcon, FullscreenIcon, QualityIcon, SlidersIcon, StatsIcon, VolumeIcon } from "./Icons";
 
 interface VideoPlayerProps {
@@ -20,6 +21,8 @@ interface VideoPlayerProps {
   // Início da sala (backend) — base do contador de tempo ao vivo.
   startedAt: number | null;
   viewerCount: number | null;
+  // Apelido/reações/quem assiste — só no caminho nativo (o WS de sinalização carrega a camada social).
+  social?: RoomSocial;
 }
 
 const HIDE_DELAY_MS = 2200;
@@ -35,6 +38,7 @@ export function VideoPlayer({
   roomId,
   startedAt,
   viewerCount,
+  social,
 }: VideoPlayerProps) {
   const now = useNow();
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -154,6 +158,8 @@ export function VideoPlayer({
         className="video-element"
       />
 
+      {social && <FloatingReactions reactions={social.reactions} />}
+
       <div className={`video-top-bar ${controlsVisible ? "" : "video-controls-hidden"}`}>
         <span className="video-room-name">{roomId}</span>
         {stats && (
@@ -181,7 +187,7 @@ export function VideoPlayer({
               {formatDuration(now - startedAt)}
             </span>
           )}
-          {viewerCount !== null && (
+          {viewerCount !== null && !social && (
             <span className="video-info-item" title="Espectadores">
               <EyeIcon size={15} />
               {viewerCount}
@@ -190,6 +196,12 @@ export function VideoPlayer({
         </div>
 
         <div className="video-controls-actions">
+          {social && (
+            <>
+              <ViewersControl social={social} viewerCount={viewerCount} />
+              <ReactionsControl social={social} />
+            </>
+          )}
           {stats && (
             <div className="ctrl-group">
               <button

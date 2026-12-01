@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConnectionState } from "livekit-client";
 import type { BroadcastInfo } from "../hooks/useBroadcast";
 import { SourcePicker } from "./SourcePicker";
 import { isSoftwareEncoder } from "../services/codecs";
-import type { CaptureSource } from "../../../preload/index";
+import type { CaptureSource, RoomSocialMessage } from "../../../preload/index";
 import { useNow } from "../hooks/useNow";
 import { LivePreview } from "./LivePreview";
 import { formatDuration, viewersLabel } from "../utils/format";
@@ -62,6 +62,30 @@ function compactResolution(resolution: string): string {
   return `${height}p`;
 }
 
+const REACTION_LIFETIME_MS = 2600;
+const MAX_FLOATING_REACTIONS = 12;
+
+// Camada social da sala (backend nativeWsRelay.ts): quem assiste com apelido + reações dos
+// espectadores, que sobem no canto do widget.
+function useHostSocial(enabled: boolean) {
+  const [named, setNamed] = useState<string[]>([]);
+  const [reactions, setReactions] = useState<{ id: number; emoji: string; nick: string; lane: number }[]>([]);
+  const nextId = useRef(0);
+  useEffect(() => {
+    if (!enabled) return;
+    return window.screenshare.nativeTransport.onSocial((msg: RoomSocialMessage) => {
+      if (msg.event === "presence") {
+        setNamed(Array.isArray(msg.viewers) ? msg.viewers : []);
+      } else if (msg.event === "reaction") {
+        const id = nextId.current++;
+        setReactions((prev) => [...prev.slice(-(MAX_FLOATING_REACTIONS - 1)), { id, emoji: msg.emoji, nick: msg.nick, lane: Math.random() }]);
+        setTimeout(() => setReactions((prev) => prev.filter((r) => r.id !== id)), REACTION_LIFETIME_MS);
+      }
+    });
+  }, [enabled]);
+  return { named, reactions };
+}
+
 const connectionLabel: Record<ConnectionState, string> = {
   [ConnectionState.Connected]: "Ao vivo",
   [ConnectionState.Connecting]: "Conectando",
@@ -92,6 +116,7 @@ export function LiveCard({
   // Preview só existe no pipeline nativo (miniatura da textura de captura, ver LivePreview).
   const [previewOn, setPreviewOn] = useState(readPreviewPref);
   const showPreview = previewOn && info.nativeMode;
+  const social = useHostSocial(info.nativeMode);
 
   // A janela do widget cresce/encolhe com o preview (main `window:set-widget-preview`).
   useEffect(() => {
@@ -262,9 +287,22 @@ export function LiveCard({
       </div>
 
       <div className="live-foot">
-        <span className="live-viewers" title="Espectadores conectados">
+        <span
+          className="live-viewers"
+          title={
+            social.named.length > 0
+              ? `Assistindo com apelido:\n${social.named.join("\n")}`
+              : "Espectadores conectados"
+          }
+        >
           <EyeIcon size={13} />
           {viewersLabel(info.viewerCount)}
+          {social.named.length > 0 && (
+            <span className="live-viewers-names">
+              · {social.named.slice(0, 2).join(", ")}
+              {social.named.length > 2 && ` +${social.named.length - 2}`}
+            </span>
+          )}
         </span>
         <span className="live-foot-right">
           {info.packetLossPercent > 0 && (
@@ -332,6 +370,15 @@ export function LiveCard({
           </div>
         </dl>
       )}
+
+      <div className="live-reactions" aria-hidden="true">
+        {social.reactions.map((r) => (
+          <span key={r.id} className="live-reaction" style={{ right: `${6 + r.lane * 18}%` }}>
+            <span className="live-reaction-emoji">{r.emoji}</span>
+            <span className="live-reaction-nick">{r.nick}</span>
+          </span>
+        ))}
+      </div>
 
       {pickerOpen && (
         <SourcePicker

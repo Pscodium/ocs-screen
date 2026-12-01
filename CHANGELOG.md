@@ -1,8 +1,14 @@
 # Changelog
 
-## 1.6.1 — (não lançada)
+## 1.7.0 — (não lançada)
+
+### Novidades
+- **Reações dos espectadores.** Quem assiste pelo navegador pode mandar ❤️ 😂 🔥 👏 😮 👍 — elas sobem na tela de todo mundo e também aparecem no widget de quem transmite.
+- **Veja quem está assistindo.** O widget mostra os apelidos de quem está na sala, e os espectadores também veem a lista.
+- **Apelido do espectador.** Reações e lista de quem assiste pedem um apelido (aparece com cadeado até a pessoa colocar). O apelido fica lembrado no navegador pras próximas transmissões.
 
 ### Melhorias
+- **Espectador volta sozinho quando você transmite de novo.** Se você encerrar e abrir a transmissão de novo no mesmo link, quem estava assistindo reconecta sozinho em poucos segundos, sem precisar apertar F5.
 - **Prévia das telas ao vivo.** No seletor, as telas agora mostram o que está acontecendo nelas em tempo real, igual às janelas, em vez de uma foto que atualizava de tempos em tempos.
 - **Botão "Transmitir" em todos os cards.** O botão azul aparece em toda tela e janela ao passar o mouse; antes ele sumia em algumas janelas.
 - **Barra lateral mais organizada.** O áudio da transmissão ganhou um menu próprio, separado do Avançado; o resumo da qualidade virou uma linha só; títulos mais visíveis; menus recolhíveis com visual novo, agrupados no rodapé, e ao abrir um deles a barra rola sozinha até o fim.

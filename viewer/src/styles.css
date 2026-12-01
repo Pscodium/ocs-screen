@@ -1990,3 +1990,207 @@ body {
 .admin-page .admin-danger {
   color: var(--danger);
 }
+
+/* ---------- Camada social (apelido, quem assiste, reações) ---------- */
+.ctrl-btn-count {
+  width: auto;
+  gap: 0.3rem;
+  padding: 0 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctrl-btn {
+  position: relative;
+}
+
+/* Bolinha de "bloqueado" no botão de reações sem apelido. */
+.ctrl-btn-lock {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 2px rgba(17, 19, 23, 0.95);
+}
+
+.social-popover {
+  min-width: 230px;
+}
+
+.social-emojis {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.social-emoji {
+  flex: 1;
+  font-size: 1.35rem;
+  line-height: 1;
+  padding: 0.4rem 0;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.08s ease, transform 0.08s ease;
+}
+
+.social-emoji:hover {
+  background: rgba(255, 255, 255, 0.08);
+  transform: scale(1.15);
+}
+
+.social-emoji:active {
+  transform: scale(0.95);
+}
+
+.social-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.social-locked {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.social-locked svg {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  color: var(--muted);
+}
+
+.social-nick-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.social-nick-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.social-nick-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 0.4rem 0.55rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.social-nick-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.social-nick-save {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0 0.7rem;
+  font-weight: 600;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.social-nick-save:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.social-viewer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.social-viewer-me span {
+  color: var(--muted);
+}
+
+/* Reações sobem pela direita do vídeo e somem. */
+.floating-reactions {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+}
+
+.floating-reaction {
+  position: absolute;
+  bottom: 80px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  animation: reaction-float 2.6s ease-out forwards;
+}
+
+.floating-reaction-emoji {
+  font-size: 2rem;
+  line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+}
+
+.floating-reaction-nick {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes reaction-float {
+  0% {
+    transform: translateY(0) scale(0.6);
+    opacity: 0;
+  }
+  12% {
+    transform: translateY(-20px) scale(1.1);
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-260px) scale(1);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-reaction {
+    animation-duration: 1.6s;
+  }
+}

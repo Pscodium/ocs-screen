@@ -21,6 +21,62 @@ export type NativeWsRole = "host" | "viewer";
 interface RoomState {
   host: WebSocket | null;
   viewers: Map<string, WebSocket>;
+  // Camada social (apelido, reações) — só espectadores que se apresentaram com apelido.
+  nicks: Map<string, string>;
+  lastReactionAt: Map<string, number>;
+}
+
+// ---- Camada social -----------------------------------------------------------------------------
+// Espectador manda `{type:"hello", nick}` e `{type:"reaction", emoji}` pelo mesmo WS da sinalização.
+// O backend trata essas mensagens aqui (NÃO repassa ao host como mensagem de sinalização) e espalha
+// pra sala inteira (host + espectadores) como `{type:"social", event, ...}`. Apelido não é login:
+// qualquer um digita qualquer nome — serve pra recursos de diversão, nunca pra autorização.
+const NICK_MAX_LENGTH = 24;
+export const REACTION_EMOJIS = ["❤️", "😂", "🔥", "👏", "😮", "👍"] as const;
+const REACTION_MIN_INTERVAL_MS = 350;
+
+function sanitizeNick(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  // Sem caracteres de controle/quebras; espaços colapsados.
+  const nick = value.replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim().slice(0, NICK_MAX_LENGTH);
+  return nick.length >= 2 ? nick : null;
+}
+
+function presencePayload(state: RoomState) {
+  return {
+    type: "social",
+    event: "presence",
+    viewers: [...state.nicks.values()].sort((a, b) => a.localeCompare(b)),
+    anonymous: state.viewers.size - state.nicks.size,
+  };
+}
+
+function broadcastSocial(state: RoomState, payload: unknown): void {
+  const json = JSON.stringify(payload);
+  if (state.host?.readyState === state.host?.OPEN) state.host?.send(json);
+  for (const socket of state.viewers.values()) if (socket.readyState === socket.OPEN) socket.send(json);
+}
+
+// true = mensagem social tratada aqui (não repassar ao host).
+function handleSocialMessage(state: RoomState, viewerId: string, msg: Record<string, unknown>): boolean {
+  if (msg.type === "hello") {
+    const nick = sanitizeNick(msg.nick);
+    if (nick) state.nicks.set(viewerId, nick);
+    else state.nicks.delete(viewerId);
+    broadcastSocial(state, presencePayload(state));
+    return true;
+  }
+  if (msg.type === "reaction") {
+    const nick = state.nicks.get(viewerId);
+    const emoji = REACTION_EMOJIS.find((e) => e === msg.emoji);
+    if (!nick || !emoji) return true;
+    const now = Date.now();
+    if (now - (state.lastReactionAt.get(viewerId) ?? 0) < REACTION_MIN_INTERVAL_MS) return true;
+    state.lastReactionAt.set(viewerId, now);
+    broadcastSocial(state, { type: "social", event: "reaction", nick, emoji });
+    return true;
+  }
+  return false;
 }
 
 // Código de fechamento "sala encerrada pelo servidor" (sala travada / encerrada pelo painel).
@@ -32,7 +88,7 @@ const rooms = new Map<string, RoomState>();
 function getOrCreate(roomId: string): RoomState {
   let state = rooms.get(roomId);
   if (!state) {
-    state = { host: null, viewers: new Map() };
+    state = { host: null, viewers: new Map(), nicks: new Map(), lastReactionAt: new Map() };
     rooms.set(roomId, state);
   }
   return state;
@@ -60,6 +116,7 @@ export function registerHostSocket(roomId: string, socket: WebSocket): void {
   for (const viewerId of state.viewers.keys()) {
     sendJson(socket, { type: "viewer-joined", viewerId });
   }
+  sendJson(socket, presencePayload(state));
 
   socket.on("close", () => {
     if (state.host === socket) {
@@ -114,10 +171,14 @@ export function registerViewerSocket(roomId: string, socket: WebSocket): string 
   state.viewers.set(viewerId, socket);
 
   if (state.host) sendJson(state.host, { type: "viewer-joined", viewerId });
+  broadcastSocial(state, presencePayload(state));
 
   socket.on("close", () => {
     state.viewers.delete(viewerId);
+    state.nicks.delete(viewerId);
+    state.lastReactionAt.delete(viewerId);
     if (state.host) sendJson(state.host, { type: "viewer-left", viewerId });
+    broadcastSocial(state, presencePayload(state));
   });
 
   // Caso principal que motivou isso: espectador com carregamento lento apertando F5 repetido —
@@ -131,13 +192,15 @@ export function registerViewerSocket(roomId: string, socket: WebSocket): string 
   // Mensagens do espectador (answer/ice) NÃO carregam `viewerId` (ele não sabe o próprio id) —
   // o backend estampa antes de repassar pro host, que precisa saber de qual sessão é cada uma.
   socket.on("message", (data) => {
-    if (!state.host || state.host.readyState !== state.host.OPEN) return;
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(data.toString());
     } catch {
       return;
     }
+    if (!msg || typeof msg !== "object") return;
+    if (handleSocialMessage(state, viewerId, msg)) return;
+    if (!state.host || state.host.readyState !== state.host.OPEN) return;
     msg.viewerId = viewerId;
     state.host.send(JSON.stringify(msg));
   });

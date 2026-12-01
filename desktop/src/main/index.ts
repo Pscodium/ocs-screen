@@ -1865,6 +1865,11 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
     } catch {
       return; // mensagem malformada — ignora, próxima que chegar tenta de novo
     }
+    // Camada social (backend nativeWsRelay.ts): quem assiste com apelido e reações — só repassa pra UI.
+    if (msg.type === "social") {
+      activeWin.webContents.send("room:social", msg);
+      return;
+    }
     if (!msg.viewerId) return;
 
     if (msg.type === "viewer-joined") {

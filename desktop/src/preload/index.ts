@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
+export type RoomSocialMessage =
+  | { type: "social"; event: "presence"; viewers: string[]; anonymous: number }
+  | { type: "social"; event: "reaction"; nick: string; emoji: string };
+
 export interface CaptureSource {
   id: string;
   name: string;
@@ -204,6 +208,14 @@ const api = {
         callback(info);
       ipcRenderer.on("native-transport:state", listener);
       return () => ipcRenderer.removeListener("native-transport:state", listener);
+    },
+    // Camada social: lista de quem assiste com apelido e reações (ver backend nativeWsRelay.ts).
+    onSocial: (callback: (msg: RoomSocialMessage) => void) => {
+      const listener = (_event: IpcRendererEvent, msg: RoomSocialMessage) => callback(msg);
+      ipcRenderer.on("room:social", listener);
+      return (): void => {
+        ipcRenderer.removeListener("room:social", listener);
+      };
     },
     onEnded: (callback: () => void) => {
       const listener = () => callback();

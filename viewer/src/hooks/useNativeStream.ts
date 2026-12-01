@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConnectionState } from "livekit-client";
 import { fetchIceServers, openNativeSignalingSocket, roomExists, type NativeVideoCodec } from "../services/backend";
 import type { ConnectionPhase, StreamStats } from "./useRoomStream";
@@ -41,8 +41,21 @@ const RECOVERY_DEADLINE_MS = 60_000;
 // ainda) — ver `setQuality` abaixo.
 export type NativeQualityTier = "high" | "low";
 
+export type SocialMessage =
+  | { type: "social"; event: "presence"; viewers: string[]; anonymous: number }
+  | { type: "social"; event: "reaction"; nick: string; emoji: string };
+
+export interface SocialTransport {
+  send: (payload: Record<string, unknown>) => void;
+  subscribe: (fn: (msg: SocialMessage) => void) => () => void;
+  onOpen: (fn: () => void) => () => void;
+}
+
 export function useNativeStream(roomId: string, password?: string) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // Camada social (apelido/reações, ver backend nativeWsRelay.ts) — viaja no mesmo WS da sinalização.
+  const socialListenersRef = useRef(new Set<(msg: SocialMessage) => void>());
+  const openListenersRef = useRef(new Set<() => void>());
   const [phase, setPhase] = useState<ConnectionPhase>("connecting");
   const [connectionState, setConnectionState] = useState<ConnectionState>(ConnectionState.Connecting);
   const [error, setError] = useState<string | null>(null);
@@ -344,6 +357,8 @@ export function useNativeStream(roomId: string, password?: string) {
       socket.onopen = () => {
         wsReconnectAttempt = 0;
         tm.wsOpens++;
+        // WS novo = `viewerId` novo no backend — a camada social se reapresenta.
+        openListenersRef.current.forEach((fn) => fn());
       };
       socket.onmessage = handleWsMessage;
       socket.onerror = () => {
@@ -732,6 +747,12 @@ export function useNativeStream(roomId: string, password?: string) {
         return;
       }
 
+      if (msg.type === "social") {
+        const social = msg as unknown as SocialMessage;
+        socialListenersRef.current.forEach((fn) => fn(social));
+        return;
+      }
+
       if (msg.type === "offer" && msg.sdp) {
         tm.offers++;
         // Todo offer (o primeiro OU uma renegociação — ver comentário grande acima de
@@ -857,6 +878,21 @@ export function useNativeStream(roomId: string, password?: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId]);
 
+  const social = useMemo<SocialTransport>(
+    () => ({
+      send: (payload) => sendMessageRef.current?.(payload),
+      subscribe: (fn) => {
+        socialListenersRef.current.add(fn);
+        return () => socialListenersRef.current.delete(fn);
+      },
+      onOpen: (fn) => {
+        openListenersRef.current.add(fn);
+        return () => openListenersRef.current.delete(fn);
+      },
+    }),
+    [],
+  );
+
   return {
     videoRef,
     phase,
@@ -868,6 +904,7 @@ export function useNativeStream(roomId: string, password?: string) {
     setPlayoutDelayMs: applyPlayoutDelay,
     quality,
     setQuality,
+    social,
   };
 }
 

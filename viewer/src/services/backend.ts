@@ -138,6 +138,20 @@ export async function roomExists(roomId: string): Promise<boolean | null> {
   }
 }
 
+// Instante de criação da sala (identifica a "encarnação" dela: host encerrou e abriu de novo no mesmo
+// link = createdAt novo). false = sala não existe, null = não deu pra saber (rede).
+export async function roomCreatedAt(roomId: string): Promise<number | false | null> {
+  try {
+    const res = await fetch(`${backendUrl}/rooms/${roomId}`);
+    if (res.status === 404) return false;
+    if (!res.ok) return null;
+    const data = (await res.json()) as { createdAt?: unknown };
+    return typeof data.createdAt === "number" ? data.createdAt : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface IceServerDescriptor {
   urls: string;
   username?: string;
