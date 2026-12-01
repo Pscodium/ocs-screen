@@ -44,8 +44,15 @@ const MOCK_RELEASE_NOTES = `<ul>
 <li>Pequenas melhorias de estabilidade</li>
 </ul>`;
 
+// Resultado da checagem manual (botão da barra) — "checking" enquanto roda, os outros somem
+// sozinhos depois de CHECK_FEEDBACK_MS.
+export type ManualCheck = "idle" | "checking" | "none" | "error" | "live";
+const CHECK_FEEDBACK_MS = 4000;
+
 export function useAppUpdater() {
   const [state, setState] = useState<UpdateState>(initialState);
+  const [manualCheck, setManualCheck] = useState<ManualCheck>("idle");
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [channel, setChannel] = useState<UpdateChannel>("dev");
   // Versão mínima exigida quando a instalada está abaixo dela — modal não fecha.
@@ -94,6 +101,7 @@ export function useAppUpdater() {
       offDownloaded();
       offError();
       if (mockTimerRef.current) clearInterval(mockTimerRef.current);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     };
   }, []);
 
@@ -141,6 +149,30 @@ export function useAppUpdater() {
     setDismissed(true);
   };
 
+  // Botão da barra: com versão nova (ou baixando/baixada) só reabre o modal; sem, checa na hora.
+  const check = async () => {
+    if (state.phase !== "idle") {
+      setDismissed(false);
+      return;
+    }
+    if (manualCheck === "checking") return;
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    setManualCheck("checking");
+    let result: Awaited<ReturnType<typeof window.screenshare.updater.check>>;
+    try {
+      result = await window.screenshare.updater.check();
+    } catch {
+      result = "error";
+    }
+    // "available": o `update:available` já chegou (ou chega) e abre o modal sozinho.
+    if (result === "available") {
+      setManualCheck("idle");
+      return;
+    }
+    setManualCheck(result);
+    feedbackTimerRef.current = setTimeout(() => setManualCheck("idle"), CHECK_FEEDBACK_MS);
+  };
+
   const required = requiredMin !== null && !isMockRef.current;
   return {
     ...state,
@@ -156,5 +188,7 @@ export function useAppUpdater() {
       if (!required) setDismissed(true);
     },
     simulate,
+    manualCheck,
+    check,
   };
 }
