@@ -81,4 +81,4 @@ jobs:
         shell: pwsh
         run: |
           $tag = "v${{ steps.version.outputs.version }}"
-          gh release edit $tag --repo ${{ github.repository }} --title $tag --notes-file ../release-notes.md --draft=false --latest
+          gh release edit $tag --repo ${{ github.repository }} --title "Screen Share $tag" --notes-file ../release-notes.md --draft=false --latest

@@ -15,6 +15,11 @@ Uma tag `vX.Y.Z` dispara os dois workflows em paralelo:
 O Claude **nunca** vê, pede, digita ou guarda valor de segredo. Tudo roda no GitHub Actions com Actions secrets.
 Localmente só é preciso: `git` com push no repo e o `gh` logado pela própria pessoa.
 
+## Autoria e nome
+
+Seguir a skill `commits`: commit de release **sem** `Co-Authored-By` do Claude, e o release no
+GitHub sai com o título `Screen Share vX.Y.Z` (o workflow já faz isso).
+
 ## Regra de ouro
 
 Só publica quando o usuário mandar publicar **nesta conversa**. "Pode publicar" de outra conversa não vale.
