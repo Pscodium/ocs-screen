@@ -54,6 +54,7 @@ pra confirmar o nível da versão.
 
 | Versão | Estado | Observação |
 |---|---|---|
+| 1.9.0 | Estável | Clipes experimentais (gravação local, desligado por padrão). Sem mudança de contrato com o backend. |
 | 1.8.0 | Estável | Sem mudança de contrato com o backend (botão de atualização é só desktop + GitHub/Store). |
 | 1.7.0 | Estável | Manda `resumeRoomId` opcional no `POST /rooms` ("Voltar a transmitir" no mesmo ID gerado) e `social-config` pelo WS nativo; recebe `{type:"social"}` (presença, reações, ping/desenho). Backend antigo ignora tudo: o link muda ao reabrir e não há reações/ping. Apps antigos ignoram as mensagens `social` (sem `viewerId`). |
 | 1.6.0 | Estável | Atualização pela Microsoft Store de dentro do app (StoreContext); checa update de hora em hora; telemetria com campos ICE novos (strings curtas/números/booleanos, sem IP). Sem mudança de contrato. |

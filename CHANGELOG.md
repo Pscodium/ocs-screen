@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.0 — 2026-12-01
+
+### Novidades
+- **Clipes dos últimos segundos (experimental).** Com um atalho, salva os últimos 15, 30 ou 60 segundos da transmissão num vídeo MP4 em Vídeos\OCS Screen, com o som do PC (incluindo a call do Discord) e o seu microfone. Isso fica só no clipe: os espectadores continuam ouvindo o mesmo de antes. Vem desligado; ative em Clipes (experimental) nas configurações. Em PCs mais fracos ou com jogo pesado pode custar alguns FPS.
+- **Atalho do clipe configurável.** Escolha a combinação de teclas que preferir. Um som curto confirma quando o clipe é salvo.
+- **Aba Clipes.** Para quem ativou os clipes: mostra os clipes salvos com miniatura, e dá pra abrir, achar na pasta ou mandar pra lixeira.
+
+### Melhorias
+- **Botão de atualização mais discreto.** Na barra superior agora fica só o ícone; o texto aparece só quando tem versão nova.
+
 ## 1.8.0 — 2026-12-01
 
 ### Novidades
