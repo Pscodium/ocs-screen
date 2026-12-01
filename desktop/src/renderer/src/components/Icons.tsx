@@ -156,6 +156,16 @@ export const CursorIcon = ({ off, ...p }: P & { off?: boolean }) => (
   </Icon>
 );
 
+// Ping dos espectadores (alvo). `level`: "low" = só o anel interno, "off" = cortado.
+export const PingIcon = ({ level = "normal", ...p }: P & { level?: "off" | "low" | "normal" }) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="2.5" />
+    <circle cx="12" cy="12" r="6" />
+    {level !== "low" && <circle cx="12" cy="12" r="9.5" />}
+    {level === "off" && <path d="M21 3 3 21" />}
+  </Icon>
+);
+
 export const BroadcastIcon = (p: P) => (
   <Icon {...p}>
     <circle cx="12" cy="12" r="2" />

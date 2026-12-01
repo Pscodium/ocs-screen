@@ -18,6 +18,7 @@ import { createWriteStream, readFileSync, writeFileSync, type WriteStream } from
 import { autoUpdater } from "electron-updater";
 import WebSocket from "ws";
 import { IceTelemetry, iceServerKinds } from "./iceTelemetry";
+import { destroyPingOverlay, setPingOverlayCaptureExcluder, showPingEffect } from "./pingOverlay";
 import { destroyDiscordPresence, getDiscordUserName, setDiscordStreaming } from "./discordPresence";
 import { isCrashUploadEnabled, reportJsCrash, setCrashUploadEnabled, startCrashReporter } from "./crashReports";
 
@@ -872,6 +873,10 @@ interface NativeCaptureAddon {
   thumbnailsUpdate(destHwnd: number, items: { hwnd: number; x: number; y: number; w: number; h: number }[], clip: { x: number; y: number; w: number; h: number }): void;
   thumbnailsClear(): void;
   listTopLevelWindows(): number[];
+  // Retângulo visível de uma janela (pixels físicos) — overlay de pings do host. Addon antigo não tem.
+  getWindowFrameBounds?(hwnd: number): { x: number; y: number; width: number; height: number } | null;
+  // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) no HWND raiz — devolve a afinidade aplicada (-1 = falhou).
+  setExcludeFromCapture?(hwnd: number): number;
   // Miniatura RGBA da textura composta (downscale por mipmap na GPU) — preview do widget ao vivo.
   capturePreview(maxWidth: number): { width: number; height: number; data: Buffer } | null;
   // Encoder NVENC (Fase 3) — opera sobre a captura já em andamento (mesmo device/dimensões do
@@ -1564,7 +1569,38 @@ function stepEncoderRecovery(win: BrowserWindow): void {
   }, NT_ENCODER_RECHECK_MS);
 }
 
+// Interações dos espectadores na tela do host (ping/desenho/reações) — escolhido no widget, vale
+// pra sala atual e as próximas (renderer guarda e reenvia ao montar o widget).
+type InteractionLevel = "off" | "low" | "normal";
+let ntInteractions: InteractionLevel = "normal";
+
+setPingOverlayCaptureExcluder((hwnd) => nativeCapture?.setExcludeFromCapture?.(hwnd) ?? -1);
+
+ipcMain.handle("room:set-interactions", (_event, level: unknown) => {
+  if (level !== "off" && level !== "low" && level !== "normal") return;
+  ntInteractions = level;
+  if (level === "off") destroyPingOverlay();
+  if (ntWs?.readyState === WebSocket.OPEN) ntWs.send(JSON.stringify({ type: "social-config", interactions: level }));
+});
+
+// Onde desenhar os pings: a janela capturada (acompanha se mexer) ou o monitor capturado.
+function capturedSourceRect(): { x: number; y: number; width: number; height: number } | null {
+  if (!nativeCapture) return null;
+  if (ntHwnd !== null) return nativeCapture.getWindowFrameBounds?.(ntHwnd) ?? null;
+  if (ntMonitorIndex === null) return null;
+  // Monitor não se mexe — enumera uma vez por índice (o overlay pergunta a cada 250ms).
+  if (monitorRectCache?.index !== ntMonitorIndex) {
+    const monitor = nativeCapture.listMonitors().find((m) => m.index === ntMonitorIndex);
+    if (!monitor) return null;
+    monitorRectCache = { index: monitor.index, rect: { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height } };
+  }
+  return monitorRectCache.rect;
+}
+let monitorRectCache: { index: number; rect: { x: number; y: number; width: number; height: number } } | null = null;
+
 function stopNativeTransport(): void {
+  destroyPingOverlay();
+  monitorRectCache = null;
   if (ntActive) void sendNativeTelemetry("end");
   for (const timer of ntNoDataTimers.values()) clearTimeout(timer);
   ntNoDataTimers.clear();
@@ -1823,6 +1859,7 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
     ws.on("open", () => {
       wsReconnectAttempt = 0; // conexão de verdade estabeleceu — reseta o backoff pra próxima queda
       ntTelemetry.counters.wsOpens++;
+      ws.send(JSON.stringify({ type: "social-config", interactions: ntInteractions }));
     });
     ws.on("close", (code) => {
       // 4403 = backend recusou o segredo do host (ver routes/rooms.ts) — tentar de novo não resolve.
@@ -1867,6 +1904,17 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
     }
     // Camada social (backend nativeWsRelay.ts): quem assiste com apelido e reações — só repassa pra UI.
     if (msg.type === "social") {
+      const social = msg as { event?: string; nick?: unknown; x?: unknown; y?: unknown; pts?: unknown };
+      // Ping/desenho de espectador: overlay na tela do host (fora da captura), não vai pra UI.
+      if ((social.event === "ping" || social.event === "draw") && typeof social.nick === "string") {
+        if (ntInteractions === "off") return;
+        const event =
+          social.event === "ping"
+            ? { kind: "ping" as const, nick: social.nick, x: Number(social.x), y: Number(social.y) }
+            : { kind: "draw" as const, nick: social.nick, pts: social.pts as [number, number][] };
+        void showPingEffect(event, capturedSourceRect);
+        return;
+      }
       activeWin.webContents.send("room:social", msg);
       return;
     }

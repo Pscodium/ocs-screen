@@ -209,6 +209,8 @@ const api = {
       ipcRenderer.on("native-transport:state", listener);
       return () => ipcRenderer.removeListener("native-transport:state", listener);
     },
+    // Host liga/desliga/limita ping, desenho e reações dos espectadores.
+    setInteractions: (level: "off" | "low" | "normal"): Promise<void> => ipcRenderer.invoke("room:set-interactions", level),
     // Camada social: lista de quem assiste com apelido e reações (ver backend nativeWsRelay.ts).
     onSocial: (callback: (msg: RoomSocialMessage) => void) => {
       const listener = (_event: IpcRendererEvent, msg: RoomSocialMessage) => callback(msg);

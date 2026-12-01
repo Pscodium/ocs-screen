@@ -3,7 +3,15 @@ import type { StreamStats } from "../hooks/useRoomStream";
 import { PLAYOUT_DELAY_MAX_MS } from "../hooks/useRoomStream";
 import { useNow } from "../hooks/useNow";
 import { formatDuration } from "../utils/format";
-import { FloatingReactions, ReactionsControl, ViewersControl, type RoomSocial } from "./Social";
+import {
+  FloatingReactions,
+  PointerControl,
+  PointerLayer,
+  ReactionsControl,
+  ViewersControl,
+  type PointerTool,
+  type RoomSocial,
+} from "./Social";
 import { EyeIcon, FullscreenIcon, QualityIcon, SlidersIcon, StatsIcon, VolumeIcon } from "./Icons";
 
 interface VideoPlayerProps {
@@ -51,6 +59,7 @@ export function VideoPlayer({
 
   const [containerRef, setContainerRef] = useState<HTMLDivElement | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+  const [pointerTool, setPointerTool] = useState<PointerTool>("none");
   const [volume, setVolume] = useState(0);
   // Começa mudo de propósito: o navegador bloqueia autoplay com som sem gesto do usuário —
   // começar já "desmutado" mostra 🔊 mas não toca nada até alguma interação, o que confunde
@@ -158,6 +167,7 @@ export function VideoPlayer({
         className="video-element"
       />
 
+      {social && <PointerLayer social={social} tool={pointerTool} videoRef={videoRef} />}
       {social && <FloatingReactions reactions={social.reactions} />}
 
       <div className={`video-top-bar ${controlsVisible ? "" : "video-controls-hidden"}`}>
@@ -200,6 +210,7 @@ export function VideoPlayer({
             <>
               <ViewersControl social={social} viewerCount={viewerCount} />
               <ReactionsControl social={social} />
+              <PointerControl social={social} tool={pointerTool} onToolChange={setPointerTool} />
             </>
           )}
           {stats && (

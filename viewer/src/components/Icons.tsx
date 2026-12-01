@@ -141,3 +141,11 @@ export const UsersIcon = (p: P) => (
   </Icon>
 );
 
+
+export const PingIcon = (p: P) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="2.5" />
+    <circle cx="12" cy="12" r="6" />
+    <circle cx="12" cy="12" r="9.5" />
+  </Icon>
+);

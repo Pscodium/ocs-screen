@@ -17,6 +17,7 @@ import {
   EyeIcon,
   EyeOffIcon,
   LockIcon,
+  PingIcon,
   StopIcon,
   SwapIcon,
   VolumeIcon,
@@ -60,6 +61,25 @@ function compactResolution(resolution: string): string {
   if (height >= 1080) return "1080p";
   if (height >= 720) return "720p";
   return `${height}p`;
+}
+
+// Ping/desenho/reações dos espectadores — escolha do host lembrada neste PC.
+type InteractionLevel = "off" | "low" | "normal";
+const INTERACTIONS_KEY = "ocs.interactions";
+const NEXT_LEVEL: Record<InteractionLevel, InteractionLevel> = { normal: "low", low: "off", off: "normal" };
+const LEVEL_TITLE: Record<InteractionLevel, string> = {
+  normal: "Espectadores podem dar ping, desenhar e reagir (até 3 pings a cada 2s). Clique pra limitar.",
+  low: "Interações limitadas: 1 ping a cada 3s por espectador. Clique pra bloquear.",
+  off: "Interações bloqueadas: sem ping, desenho nem reações. Clique pra liberar.",
+};
+
+function readInteractions(): InteractionLevel {
+  try {
+    const v = localStorage.getItem(INTERACTIONS_KEY);
+    return v === "off" || v === "low" ? v : "normal";
+  } catch {
+    return "normal";
+  }
 }
 
 const REACTION_LIFETIME_MS = 2600;
@@ -117,6 +137,15 @@ export function LiveCard({
   const [previewOn, setPreviewOn] = useState(readPreviewPref);
   const showPreview = previewOn && info.nativeMode;
   const social = useHostSocial(info.nativeMode);
+  const [interactions, setInteractions] = useState(readInteractions);
+  useEffect(() => {
+    if (info.nativeMode) void window.screenshare.nativeTransport.setInteractions(interactions);
+    try {
+      localStorage.setItem(INTERACTIONS_KEY, interactions);
+    } catch {
+      // sem storage — vale só nesta sessão do app
+    }
+  }, [interactions, info.nativeMode]);
 
   // A janela do widget cresce/encolhe com o preview (main `window:set-widget-preview`).
   useEffect(() => {
@@ -183,10 +212,6 @@ export function LiveCard({
           <span className="live-dot" />
           {connectionLabel[info.connectionState]}
         </span>
-        <span className="live-timer" title="Tempo no ar">
-          <ClockIcon size={13} />
-          {formatDuration(now - startedAt)}
-        </span>
         <div className="live-actions">
           {info.nativeMode && (
             <button
@@ -209,6 +234,16 @@ export function LiveCard({
               <CursorIcon size={15} off={!info.cursorEnabled} />
             </button>
           )}
+          {info.nativeMode && (
+            <button
+              className={`icon-btn ${interactions === "off" ? "icon-btn-off" : ""}`}
+              onClick={() => setInteractions(NEXT_LEVEL[interactions])}
+              title={LEVEL_TITLE[interactions]}
+              aria-label={LEVEL_TITLE[interactions]}
+            >
+              <PingIcon size={15} level={interactions} />
+            </button>
+          )}
           <button
             className={`icon-btn ${swapping ? "icon-btn-spinning" : ""}`}
             onClick={() => setPickerOpen(true)}
@@ -228,6 +263,10 @@ export function LiveCard({
       <div className="live-room">
         <span className="live-room-name" title={info.roomId}>
           {info.roomId}
+        </span>
+        <span className="live-timer" title="Tempo no ar">
+          <ClockIcon size={12} />
+          {formatDuration(now - startedAt)}
         </span>
         <span className="live-room-chips">
           {info.hasPassword && (

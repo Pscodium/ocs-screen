@@ -1490,6 +1490,7 @@ select {
   display: flex;
   align-items: center;
   gap: 0.6rem;
+  min-width: 0;
 }
 
 .live-pill {
@@ -1521,11 +1522,16 @@ select {
   background: var(--warning);
 }
 
+/* Tempo no ar ao lado do nome da sala — pílula discreta, não disputa espaço com as ações. */
 .live-timer {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  font-size: 0.78rem;
+  flex-shrink: 0;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 0.72rem;
   font-weight: 600;
   color: var(--muted);
   font-variant-numeric: tabular-nums;

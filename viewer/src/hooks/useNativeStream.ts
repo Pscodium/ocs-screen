@@ -43,7 +43,8 @@ export type NativeQualityTier = "high" | "low";
 
 export type SocialMessage =
   | { type: "social"; event: "presence"; viewers: string[]; anonymous: number }
-  | { type: "social"; event: "reaction"; nick: string; emoji: string };
+  | { type: "social"; event: "reaction"; nick: string; emoji: string }
+  | { type: "social"; event: "config"; interactions: "off" | "low" | "normal" };
 
 export interface SocialTransport {
   send: (payload: Record<string, unknown>) => void;

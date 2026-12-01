@@ -24,6 +24,36 @@ interface RoomState {
   // Camada social (apelido, reações) — só espectadores que se apresentaram com apelido.
   nicks: Map<string, string>;
   lastReactionAt: Map<string, number>;
+  // Ping/desenho na tela do host: nível escolhido pelo host e histórico recente por espectador.
+  interactions: InteractionLevel;
+  recentPointers: Map<string, number[]>;
+}
+
+// Host escolhe no widget: "off" bloqueia ping, desenho E reações; "low"/"normal" mudam o limite.
+export type InteractionLevel = "off" | "low" | "normal";
+const POINTER_LIMITS: Record<Exclude<InteractionLevel, "off">, { count: number; windowMs: number }> = {
+  normal: { count: 3, windowMs: 2000 },
+  low: { count: 1, windowMs: 3000 },
+};
+const MAX_STROKE_POINTS = 200;
+
+function isUnit(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+}
+
+function allowPointer(state: RoomState, viewerId: string): boolean {
+  if (state.interactions === "off") return false;
+  const { count, windowMs } = POINTER_LIMITS[state.interactions];
+  const now = Date.now();
+  const recent = (state.recentPointers.get(viewerId) ?? []).filter((t) => now - t < windowMs);
+  if (recent.length >= count) return false;
+  recent.push(now);
+  state.recentPointers.set(viewerId, recent);
+  return true;
+}
+
+function configPayload(state: RoomState) {
+  return { type: "social", event: "config", interactions: state.interactions };
 }
 
 // ---- Camada social -----------------------------------------------------------------------------
@@ -66,7 +96,26 @@ function handleSocialMessage(state: RoomState, viewerId: string, msg: Record<str
     broadcastSocial(state, presencePayload(state));
     return true;
   }
+  if (msg.type === "ping" || msg.type === "draw") {
+    // Só pro HOST (overlay na tela dele, fora da captura) — espectadores não veem pings dos outros.
+    const nick = state.nicks.get(viewerId);
+    if (!nick || !allowPointer(state, viewerId)) return true;
+    if (msg.type === "ping") {
+      if (!isUnit(msg.x) || !isUnit(msg.y)) return true;
+      if (state.host) sendJson(state.host, { type: "social", event: "ping", nick, x: msg.x, y: msg.y });
+    } else {
+      if (!Array.isArray(msg.pts)) return true;
+      const pts = (msg.pts as unknown[])
+        .slice(0, MAX_STROKE_POINTS)
+        .filter((p): p is [number, number] => Array.isArray(p) && isUnit(p[0]) && isUnit(p[1]))
+        .map(([x, y]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4]);
+      if (pts.length < 2) return true;
+      if (state.host) sendJson(state.host, { type: "social", event: "draw", nick, pts });
+    }
+    return true;
+  }
   if (msg.type === "reaction") {
+    if (state.interactions === "off") return true;
     const nick = state.nicks.get(viewerId);
     const emoji = REACTION_EMOJIS.find((e) => e === msg.emoji);
     if (!nick || !emoji) return true;
@@ -88,7 +137,7 @@ const rooms = new Map<string, RoomState>();
 function getOrCreate(roomId: string): RoomState {
   let state = rooms.get(roomId);
   if (!state) {
-    state = { host: null, viewers: new Map(), nicks: new Map(), lastReactionAt: new Map() };
+    state = { host: null, viewers: new Map(), nicks: new Map(), lastReactionAt: new Map(), interactions: "normal", recentPointers: new Map() };
     rooms.set(roomId, state);
   }
   return state;
@@ -117,6 +166,7 @@ export function registerHostSocket(roomId: string, socket: WebSocket): void {
     sendJson(socket, { type: "viewer-joined", viewerId });
   }
   sendJson(socket, presencePayload(state));
+  sendJson(socket, configPayload(state));
 
   socket.on("close", () => {
     if (state.host === socket) {
@@ -150,6 +200,15 @@ export function registerHostSocket(roomId: string, socket: WebSocket): void {
     }
     // Heartbeat de saúde do host (app ≥ 1.5.3) — ver roomHealth.ts. Só esse socket (já validado pelo
     // segredo do host) fala por ele; não é repassado a ninguém.
+    // Host trocou o nível de interação (widget, app ≥ 1.7.0).
+    if (msg.type === "social-config") {
+      const level = (msg as { interactions?: unknown }).interactions;
+      if (level === "off" || level === "low" || level === "normal") {
+        state.interactions = level;
+        broadcastSocial(state, configPayload(state));
+      }
+      return;
+    }
     if (msg.type === "host-health") {
       const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
       onHostHealth(roomId, { acquired: n(msg.acquired), encoded: n(msg.encoded), sendOk: n(msg.sendOk), viewers: n(msg.viewers) });
@@ -172,11 +231,13 @@ export function registerViewerSocket(roomId: string, socket: WebSocket): string 
 
   if (state.host) sendJson(state.host, { type: "viewer-joined", viewerId });
   broadcastSocial(state, presencePayload(state));
+  sendJson(socket, configPayload(state));
 
   socket.on("close", () => {
     state.viewers.delete(viewerId);
     state.nicks.delete(viewerId);
     state.lastReactionAt.delete(viewerId);
+    state.recentPointers.delete(viewerId);
     if (state.host) sendJson(state.host, { type: "viewer-left", viewerId });
     broadcastSocial(state, presencePayload(state));
   });

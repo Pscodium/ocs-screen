@@ -388,6 +388,44 @@ Napi::Value ListTopLevelWindows(const Napi::CallbackInfo& info) {
     return arr;
 }
 
+// Retângulo visível da janela (pixels físicos da área de trabalho virtual) — o mesmo que a captura
+// de janela (WGC) enquadra. Usado pelo overlay de pings do host pra ficar por cima da janela
+// capturada. null = janela inválida/minimizada.
+Napi::Value GetWindowFrameBounds(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 1 || !info[0].IsNumber()) return env.Null();
+    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(info[0].As<Napi::Number>().Int64Value()));
+    if (!IsWindow(hwnd) || IsIconic(hwnd)) return env.Null();
+    RECT r{};
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) {
+        if (!GetWindowRect(hwnd, &r)) return env.Null();
+    }
+    if (r.right <= r.left || r.bottom <= r.top) return env.Null();
+    Napi::Object out = Napi::Object::New(env);
+    out.Set("x", r.left);
+    out.Set("y", r.top);
+    out.Set("width", r.right - r.left);
+    out.Set("height", r.bottom - r.top);
+    return out;
+}
+
+// Tira uma janela do próprio app da captura (DXGI/WGC/BitBlt) — overlay de pings do host.
+// WDA_EXCLUDEFROMCAPTURE (Win10 2004+); cai pra WDA_MONITOR (janela sai preta) em Windows antigo.
+// Aplica também no dono raiz (Chromium pode desenhar numa janela filha/irmã).
+Napi::Value SetExcludeFromCapture(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 1 || !info[0].IsNumber()) return Napi::Boolean::New(env, false);
+    HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(info[0].As<Napi::Number>().Int64Value()));
+    if (!IsWindow(hwnd)) return Napi::Boolean::New(env, false);
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root) hwnd = root;
+    BOOL ok = SetWindowDisplayAffinity(hwnd, 0x00000011 /* WDA_EXCLUDEFROMCAPTURE */);
+    if (!ok) ok = SetWindowDisplayAffinity(hwnd, WDA_MONITOR);
+    DWORD affinity = 0;
+    GetWindowDisplayAffinity(hwnd, &affinity);
+    return Napi::Number::New(env, ok ? static_cast<double>(affinity) : -1.0);
+}
+
 Napi::Value Initialize(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     g_core = std::make_unique<CaptureCore>();
@@ -1544,6 +1582,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("thumbnailsClear", Napi::Function::New(env, ThumbnailsClear));
     exports.Set("capturePreview", Napi::Function::New(env, CapturePreview));
     exports.Set("listTopLevelWindows", Napi::Function::New(env, ListTopLevelWindows));
+    exports.Set("getWindowFrameBounds", Napi::Function::New(env, GetWindowFrameBounds));
+    exports.Set("setExcludeFromCapture", Napi::Function::New(env, SetExcludeFromCapture));
     exports.Set("setCapturedAppGpuBoost", Napi::Function::New(env, SetCapturedAppGpuBoost));
     exports.Set("setGpuPriorityClass", Napi::Function::New(env, SetGpuPriorityClass));
     exports.Set("resetCaptureDevice", Napi::Function::New(env, ResetCaptureDevice));
