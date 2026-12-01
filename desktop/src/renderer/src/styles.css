@@ -2255,3 +2255,36 @@ select {
     opacity: 0;
   }
 }
+
+/* "Voltar a transmitir": mesma sala/link, mesma fonte e configurações da última transmissão. */
+.resume-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.6rem 0.55rem 0.85rem;
+  margin-bottom: 0.5rem;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 10px;
+}
+
+.resume-bar-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resume-bar-text strong {
+  color: var(--text);
+}
+
+.resume-bar .resume-bar-btn {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0.45rem 0.9rem;
+  font-size: 0.8rem;
+}

@@ -8,6 +8,7 @@
 - **Apelido do espectador.** Reações e lista de quem assiste pedem um apelido (aparece com cadeado até a pessoa colocar). O apelido fica lembrado no navegador pras próximas transmissões.
 
 ### Melhorias
+- **"Voltar a transmitir" com um clique.** Depois de encerrar, o app mostra a última transmissão e um botão que reabre no mesmo link, com a mesma tela/janela e as mesmas configurações.
 - **Espectador volta sozinho quando você transmite de novo.** Se você encerrar e abrir a transmissão de novo no mesmo link, quem estava assistindo reconecta sozinho em poucos segundos, sem precisar apertar F5.
 - **Prévia das telas ao vivo.** No seletor, as telas agora mostram o que está acontecendo nelas em tempo real, igual às janelas, em vez de uma foto que atualizava de tempos em tempos.
 - **Botão "Transmitir" em todos os cards.** O botão azul aparece em toda tela e janela ao passar o mouse; antes ele sumia em algumas janelas.

@@ -8,6 +8,7 @@ import { AccessOptions, type AccessSettings, defaultAccessSettings } from "../co
 import type { useBroadcast } from "../hooks/useBroadcast";
 import type { useActiveRooms } from "../hooks/useActiveRooms";
 import type { CaptureSource } from "../../../preload/index";
+import type { RoomAccess } from "../services/backend";
 import {
   AUTO_FPS_TARGET,
   RESOLUTION_CONSTRAINTS,
@@ -238,9 +239,22 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
     writeStored(NICKNAME_KEY, value);
   }, []);
   const [pickedId, setPickedId] = useState<string | null>(null);
+  // Última transmissão desta sessão do app — "Voltar a transmitir" reabre no MESMO link (o nome da
+  // sala vira o slug, mesmo quando foi gerado automaticamente) com a mesma fonte e configurações.
+  // Espectadores que ficaram na página reconectam sozinhos (viewer compara o `createdAt` da sala).
+  const [lastSession, setLastSession] = useState<{
+    settings: StreamSettings;
+    source: CaptureSource;
+    roomId: string | null;
+    access: RoomAccess;
+  } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const { state, info, error, start, stop, swapSource, swapping, optimizeCodec, optimizingCodec, toggleCursor } =
     broadcast;
+
+  if (state === "live" && info && lastSession && lastSession.roomId !== info.roomId) {
+    setLastSession({ ...lastSession, roomId: info.roomId });
+  }
 
   if (state === "live" && info) {
     return (
@@ -269,11 +283,28 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
     }
     setFormError(null);
     setPickedId(source.id);
-    start(settings, source, effectiveSlug, {
+    const roomAccess = {
       isPrivate: access.isPrivate,
       password: access.usePassword ? access.password : undefined,
       hostName: announceName ? nickname.trim() || undefined : undefined,
-    });
+    };
+    setLastSession({ settings, source, roomId: null, access: roomAccess });
+    start(settings, source, effectiveSlug, roomAccess);
+  };
+
+  const resumeLast = () => {
+    if (starting || !lastSession?.roomId) return;
+    setFormError(null);
+    setPickedId(lastSession.source.id);
+    // Nome de sala escolhido = slug (minúsculas); ID gerado (com maiúsculas) não passa como slug —
+    // vai como `resumeRoomId`.
+    const isSlug = /^[a-z0-9-]{3,32}$/.test(lastSession.roomId);
+    start(
+      lastSession.settings,
+      lastSession.source,
+      isSlug ? lastSession.roomId : undefined,
+      isSlug ? lastSession.access : { ...lastSession.access, resumeRoomId: lastSession.roomId },
+    );
   };
 
   const shownError = formError ?? (state === "error" ? error : null);
@@ -389,6 +420,16 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
           onPick={handlePick}
           footer={
             <div className="source-browser-footer">
+              {lastSession?.roomId && !starting && (
+                <div className="resume-bar">
+                  <span className="resume-bar-text">
+                    Última transmissão: <strong>/s/{lastSession.roomId}</strong> · {lastSession.source.name}
+                  </span>
+                  <button className="btn-primary resume-bar-btn" onClick={resumeLast}>
+                    Voltar a transmitir
+                  </button>
+                </div>
+              )}
               {shownError ? (
                 <p className="error-text">{shownError}</p>
               ) : (
