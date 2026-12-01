@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.0 — (não lançada)
+## 1.7.0 — 2026-12-01
 
 ### Novidades
 - **Reações dos espectadores.** Quem assiste pelo navegador pode mandar ❤️ 😂 🔥 👏 😮 👍 — elas sobem na tela de todo mundo e também aparecem no widget de quem transmite.
