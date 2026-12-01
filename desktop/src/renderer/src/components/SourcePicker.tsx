@@ -53,7 +53,13 @@ function mergeSources(prev: CaptureSource[] | null, fresh: CaptureSource[], scop
 // - telas: só fora do ar, com a aba "Telas" visível, a cada SCREEN_REFRESH_MS (ao vivo, relistar
 //   telas pausa a captura nativa de monitor — ver main `capture:list-sources`);
 // - nada com `active` falso (outra aba do app, modal por cima) ou com a janela escondida/minimizada.
-function useCaptureSources(active: boolean, live: boolean, tab: Tab, onFirstLoad: (sources: CaptureSource[]) => void) {
+function useCaptureSources(
+  active: boolean,
+  live: boolean,
+  tab: Tab,
+  onFirstLoad: (sources: CaptureSource[]) => void,
+  screensLiveRef: RefObject<boolean>,
+) {
   const [sources, setSources] = useState<CaptureSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const activeRef = useRef(active);
@@ -93,7 +99,7 @@ function useCaptureSources(active: boolean, live: boolean, tab: Tab, onFirstLoad
           if (cancelled) return;
           if (knownWindows !== null && windows !== knownWindows) await load("window");
           knownWindows = windows;
-          if (!live && tabRef.current === "screen" && Date.now() - lastScreens >= SCREEN_REFRESH_MS) await load("screen");
+          if (!live && !screensLiveRef.current && tabRef.current === "screen" && Date.now() - lastScreens >= SCREEN_REFRESH_MS) await load("screen");
         }
       } catch {
         // Falha pontual de relistagem — mantém o que já está na tela e tenta no próximo ciclo.
@@ -163,10 +169,16 @@ export function SourceBrowser({ active, live = false, pendingId, onPick, footer 
   const onFirstLoad = useCallback((fresh: CaptureSource[]) => {
     if (!fresh.some((s) => s.type === "screen") && fresh.some((s) => s.type === "window")) setTab("window");
   }, []);
-  const { sources, error } = useCaptureSources(active, live, tab, onFirstLoad);
+  // Preview ao vivo das telas rodando: a miniatura estática periódica (getSources trava o main) sobra.
+  const screensLiveRef = useRef(false);
+  const { sources, error } = useCaptureSources(active, live, tab, onFirstLoad, screensLiveRef);
 
   const bodyRef = useRef<HTMLDivElement>(null);
   useLiveThumbnails(bodyRef, active && tab === "window" && pendingId === null, sources);
+  // Ao vivo (troca de fonte) não: um 2º capturer do mesmo monitor disputa a duplicação DXGI com a
+  // captura nativa em uso.
+  const screenStreams = useLiveScreenPreviews(active && !live && tab === "screen" && pendingId === null, sources);
+  screensLiveRef.current = screenStreams.size > 0;
 
   const filtered = useMemo(() => sources?.filter((s) => s.type === tab) ?? [], [sources, tab]);
   const screenCount = sources?.filter((s) => s.type === "screen").length ?? 0;
@@ -234,6 +246,7 @@ export function SourceBrowser({ active, live = false, pendingId, onPick, footer 
                 pending={pendingId === source.id}
                 disabled={pendingId !== null}
                 onPick={handlePick}
+                liveStream={screenStreams.get(source.id)}
               />
             ))}
           </div>
@@ -249,11 +262,13 @@ const SourceTile = memo(function SourceTile({
   pending,
   disabled,
   onPick,
+  liveStream,
 }: {
   source: CaptureSource;
   pending: boolean;
   disabled: boolean;
   onPick: (source: CaptureSource) => void;
+  liveStream?: MediaStream;
 }) {
   // Defesa extra além do filtro no main process (`capture:list-sources`, thumbnail.isEmpty()):
   // se uma miniatura ainda assim vier corrompida/vazia, o navegador desenharia o ícone de imagem
@@ -287,7 +302,7 @@ const SourceTile = memo(function SourceTile({
             onError={() => setThumbnailBroken(true)}
           />
         )}
-        <span className="source-thumb-cta">{pending ? "Iniciando..." : "Transmitir"}</span>
+        {liveStream && <LiveScreenVideo stream={liveStream} />}
         {pending && (
           <div className="source-thumb-spinner">
             <span className="spinner" />
@@ -303,6 +318,9 @@ const SourceTile = memo(function SourceTile({
           <AppWindowIcon size={14} />
         )}
         <span className="source-tile-name">{source.name}</span>
+        {/* CTA na linha do nome, não no meio da miniatura: a miniatura ao vivo das janelas é
+            desenhada pelo DWM POR CIMA do HTML e escondia o botão central só nesses tiles. */}
+        <span className="source-tile-cta">{pending ? "Iniciando..." : "Transmitir"}</span>
       </span>
     </button>
   );
@@ -354,6 +372,77 @@ export function SourcePicker({ onSelect, onCancel }: SourcePickerProps) {
       </div>
     </div>
   );
+}
+
+// Preview AO VIVO das telas: o DWM só faz miniatura de janela, não de monitor — então cada tela
+// vira um capturer do Chromium pequeno (≤480px, ≤15fps; o downscale é na GPU, custo de CPU baixo,
+// ~1–2% por monitor). Só existe com a aba "Telas" visível, fora do ar e sem nada iniciando: some ao
+// trocar de aba, abrir modal, minimizar ou clicar pra transmitir (libera a duplicação DXGI antes da
+// captura nativa subir). Falhou? Fica a miniatura estática de sempre.
+const SCREEN_PREVIEW_MAX_WIDTH = 480;
+const SCREEN_PREVIEW_FPS = 15;
+
+function useLiveScreenPreviews(enabled: boolean, sources: CaptureSource[] | null): Map<string, MediaStream> {
+  const [streams, setStreams] = useState<Map<string, MediaStream>>(() => new Map());
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const onVisibility = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  const screenIds = useMemo(
+    () => (sources ?? []).filter((s) => s.type === "screen").map((s) => s.id).join("|"),
+    [sources],
+  );
+
+  useEffect(() => {
+    if (!enabled || hidden || !screenIds) return;
+    let cancelled = false;
+    const opened: MediaStream[] = [];
+    for (const id of screenIds.split("|")) {
+      const constraints = {
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: "desktop",
+            chromeMediaSourceId: id,
+            maxWidth: SCREEN_PREVIEW_MAX_WIDTH,
+            maxHeight: SCREEN_PREVIEW_MAX_WIDTH,
+            maxFrameRate: SCREEN_PREVIEW_FPS,
+          },
+        },
+      };
+      navigator.mediaDevices
+        .getUserMedia(constraints as unknown as MediaStreamConstraints)
+        .then((stream) => {
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          opened.push(stream);
+          setStreams((prev) => new Map(prev).set(id, stream));
+        })
+        .catch(() => {
+          // Sem preview ao vivo pra essa tela — a miniatura estática continua.
+        });
+    }
+    return () => {
+      cancelled = true;
+      opened.forEach((s) => s.getTracks().forEach((t) => t.stop()));
+      setStreams(new Map());
+    };
+  }, [enabled, hidden, screenIds]);
+
+  return streams;
+}
+
+function LiveScreenVideo({ stream }: { stream: MediaStream }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.srcObject = stream;
+  }, [stream]);
+  return <video ref={ref} className="source-thumb-img source-thumb-live" autoPlay muted playsInline />;
 }
 
 // Miniaturas AO VIVO das janelas: o DWM desenha o conteúdo atual de cada janela por cima do tile

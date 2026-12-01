@@ -96,7 +96,7 @@ const ICON_PATH = join(__dirname, "../../assets/icon.png");
 
 // O app abre direto na tela de transmissão (configurações + grade de telas/janelas, ver HomePage) —
 // sem tela inicial pequena antes. Mínimo garante sidebar (300px) + 2 colunas de miniaturas.
-const NORMAL_SIZE = { width: 1000, height: 680 };
+const NORMAL_SIZE = { width: 1000, height: 700 };
 const NORMAL_MIN_SIZE = { width: 800, height: 540 };
 // Widget ao vivo: status/tempo/ações, sala, link e uma faixa de estatísticas. Em dev cresce pra caber
 // o painel de diagnóstico (só existe em `import.meta.env.DEV` no renderer). Com o preview ligado,

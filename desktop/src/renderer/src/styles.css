@@ -244,7 +244,7 @@ select {
   scrollbar-gutter: stable;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  padding: 1rem 1rem 1.1rem;
+  padding: 0.85rem 1rem 0.9rem;
   text-align: left;
 }
 
@@ -267,52 +267,99 @@ select {
 .setup-sidebar > .settings-fieldset {
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 0.85rem;
 }
 
 .setup-section {
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
+  gap: 0.55rem;
 }
 
 .setup-section-title {
   margin: 0;
-  font-size: 0.7rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--text);
 }
 
+/* Marcador de cor antes do título das seções fixas — dá hierarquia sem pesar. */
+.setup-section:not(.setup-advanced) > .setup-section-title::before {
+  content: "";
+  width: 3px;
+  height: 0.85em;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* Sidebar ocupa a altura toda: seções fixas em cima, colapsáveis agrupados no rodapé. */
+.setup-sidebar > .settings-fieldset {
+  flex: 1;
+}
+
+.setup-section:not(.setup-advanced) + .setup-advanced {
+  margin-top: auto;
+}
+
+.setup-advanced + .setup-advanced {
+  margin-top: -0.45rem;
+}
+
+/* Colapsáveis como cartões: sem linhas divisórias, fundo sutil e chevron à direita. */
 .setup-advanced {
-  border-top: 1px solid var(--border);
-  padding-top: 0.85rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0;
+  transition: border-color 0.1s ease;
+}
+
+.setup-advanced:hover,
+.setup-advanced[open] {
+  border-color: var(--border-strong);
 }
 
 .setup-advanced-summary {
   cursor: pointer;
   list-style: none;
   user-select: none;
+  padding: 0.65rem 0.8rem;
+  justify-content: space-between;
+  color: var(--muted);
+  transition: color 0.1s ease;
 }
 
 .setup-advanced-summary::-webkit-details-marker {
   display: none;
 }
 
-.setup-advanced-summary::before {
-  content: "▸";
-  display: inline-block;
-  width: 1em;
+.setup-advanced-summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
   transition: transform 0.15s ease;
 }
 
-.setup-advanced[open] .setup-advanced-summary::before {
-  transform: rotate(90deg);
+.setup-advanced[open] .setup-advanced-summary::after {
+  transform: rotate(45deg);
 }
 
-.setup-advanced-summary:hover {
+.setup-advanced-summary:hover,
+.setup-advanced[open] .setup-advanced-summary {
   color: var(--text);
+}
+
+.setup-advanced > .setup-advanced-body {
+  margin: 0;
+  padding: 0.2rem 0.8rem 0.8rem;
 }
 
 .setup-advanced-body {
@@ -585,40 +632,22 @@ select {
   }
 }
 
+/* Resumo do perfil: uma linha discreta logo abaixo dos seletores (antes era um card de 2 linhas). */
 .profile-summary {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
-  padding: 0.6rem 0.75rem;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.profile-summary-name {
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: var(--text);
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-}
-
-.profile-summary-rows {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  row-gap: 0.15rem;
-  column-gap: 0.5rem;
-  font-size: 0.7rem;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.72rem;
   color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
-.profile-summary-rows strong {
+.profile-summary strong {
   color: var(--text);
   font-weight: 600;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 /* Linha de toggle estilo Discord — label+descrição curta à esquerda, switch à direita. */
@@ -1090,24 +1119,31 @@ select {
   border-radius: 6px;
 }
 
-.source-thumb-cta {
+/* Preview ao vivo da tela: <video> por cima da miniatura estática (que fica de reserva embaixo). */
+.source-thumb-live {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  background: var(--accent);
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 0.4rem 0.9rem;
-  border-radius: 999px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  opacity: 0;
-  transition: opacity 0.1s ease;
-  pointer-events: none;
+  inset: 0;
+  object-fit: contain;
 }
 
-.source-tile:hover:not(:disabled) .source-thumb-cta {
+/* CTA na linha do nome — fica visível em todo tile (a miniatura ao vivo das janelas é desenhada
+   pelo DWM por cima do HTML e cobria um botão no centro). */
+.source-tile-cta {
+  margin-left: auto;
+  flex-shrink: 0;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  opacity: 0;
+  transition: opacity 0.08s ease;
+}
+
+.source-tile:hover:not(:disabled) .source-tile-cta,
+.source-tile:focus-visible .source-tile-cta,
+.source-tile-pending .source-tile-cta {
   opacity: 1;
 }
 
