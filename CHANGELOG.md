@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1 — (não lançada)
+
+### Melhorias
+- **Prévia das telas ao vivo.** No seletor, as telas agora mostram o que está acontecendo nelas em tempo real, igual às janelas, em vez de uma foto que atualizava de tempos em tempos.
+- **Botão "Transmitir" em todos os cards.** O botão azul aparece em toda tela e janela ao passar o mouse; antes ele sumia em algumas janelas.
+- **Barra lateral mais organizada.** O áudio da transmissão ganhou um menu próprio, separado do Avançado; o resumo da qualidade virou uma linha só; títulos mais visíveis; menus recolhíveis com visual novo, agrupados no rodapé, e ao abrir um deles a barra rola sozinha até o fim.
+- **Sem barra de rolagem ao abrir o app.** A janela ficou um pouco mais alta e os espaçamentos mais enxutos.
+
 ## 1.6.0 — 2026-11-25
 
 ### Novidades
