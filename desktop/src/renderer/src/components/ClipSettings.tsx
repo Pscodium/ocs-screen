@@ -1,5 +1,11 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
-import type { ClipSettings as ClipSettingsData, ClipStatus } from "../../../preload/clipTypes";
+import {
+  CLIP_QUALITY_PROFILES,
+  clipBitrateBps,
+  type ClipQuality,
+  type ClipSettings as ClipSettingsData,
+  type ClipStatus,
+} from "../../../preload/clipTypes";
 
 // Clipe dos últimos N segundos (EXPERIMENTAL — ver main/clipRecorder.ts). Desligado por padrão:
 // grava um segundo vídeo e uma segunda mixagem de áudio o tempo todo enquanto transmite.
@@ -31,6 +37,14 @@ function toAccelerator(e: KeyboardEvent): string | null {
   // Tecla solta sem modificador só faz sentido em F13-F24/Pause etc. — o resto ia roubar a digitação.
   if (mods.length === 0 && !/^F(1[3-9]|2[0-4])$/.test(key) && key !== "Pause" && key !== "Scrolllock") return null;
   return [...mods, key].join("+");
+}
+
+// Estimativa de memória do buffer — usa o bitrate real se estiver gravando, senão uma referência
+// de 1080p60 (a resolução real só é conhecida com a captura no ar).
+function bufferEstimateMb(status: ClipStatus): number {
+  const s = status.settings;
+  const bps = status.recording && status.videoBitrateBps > 0 ? status.videoBitrateBps : clipBitrateBps(s.quality, 1920, 1080, 60, 20_000_000);
+  return Math.round((s.durationSec * bps) / 8 / 1e6);
 }
 
 export function ClipSettings() {
@@ -79,7 +93,8 @@ export function ClipSettings() {
       </label>
       <p className="toggle-row-hint">
         Enquanto transmite, grava um segundo vídeo (encoder extra na placa de vídeo) e uma segunda mixagem de
-        áudio o tempo todo, e guarda até ~{Math.round((s.durationSec * 20) / 8)} MB na memória. Em PCs mais
+        áudio o tempo todo, e guarda ~{bufferEstimateMb(status)} MB na memória
+        {status.recording ? "" : " (referência: 1080p60)"}. Em PCs mais
         fracos ou com jogo pesado isso pode custar alguns FPS. Use por sua conta e risco.
       </p>
 
@@ -105,6 +120,21 @@ export function ClipSettings() {
               <option value={60}>60 segundos</option>
             </select>
           </label>
+          <label className="settings-field">
+            <span>Qualidade do vídeo</span>
+            <select value={s.quality} onChange={(e) => void update({ quality: e.target.value as ClipQuality })}>
+              {(Object.keys(CLIP_QUALITY_PROFILES) as ClipQuality[]).map((q) => (
+                <option key={q} value={q}>
+                  {CLIP_QUALITY_PROFILES[q].label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="toggle-row-hint">
+            Alta/Máxima usam um modo de gravação do encoder (mais nitidez em movimento e texto) com bitrate pela
+            resolução da tela — arquivo maior e um pouco mais de uso da placa de vídeo.
+            {status.recording && status.videoBitrateBps > 0 && ` Agora: ${(status.videoBitrateBps / 1e6).toFixed(1)} Mbps.`}
+          </p>
           <label className="toggle-row">
             <span className="toggle-row-label">
               Meu microfone
@@ -115,6 +145,22 @@ export function ClipSettings() {
               <span className="toggle-slider" />
             </span>
           </label>
+          {s.includeMic && (
+            <label className="toggle-row">
+              <span className="toggle-row-label">
+                Redução de ruído no microfone
+                <span className="toggle-row-hint">Tira ventilador, teclado e chiado de fundo (RNNoise). Uso de CPU baixo.</span>
+              </span>
+              <span className="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={s.micNoiseSuppression}
+                  onChange={(e) => void update({ micNoiseSuppression: e.target.checked })}
+                />
+                <span className="toggle-slider" />
+              </span>
+            </label>
+          )}
           <label className="toggle-row">
             <span className="toggle-row-label">
               Som do PC (com Discord)

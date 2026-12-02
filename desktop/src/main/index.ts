@@ -10,6 +10,7 @@ import {
   clipboard,
   nativeImage,
   MessageChannelMain,
+  protocol,
   type MessagePortMain,
 } from "electron";
 import { join } from "path";
@@ -19,6 +20,7 @@ import { autoUpdater } from "electron-updater";
 import WebSocket from "ws";
 import { IceTelemetry, iceServerKinds } from "./iceTelemetry";
 import { ClipRecorder, type ClipAddon, type ClipSettings } from "./clipRecorder";
+import { CLIP_PROTOCOL } from "../preload/clipTypes";
 import { destroyPingOverlay, setPingOverlayCaptureExcluder, showPingEffect } from "./pingOverlay";
 import { destroyDiscordPresence, getDiscordUserName, setDiscordStreaming } from "./discordPresence";
 import { isCrashUploadEnabled, reportJsCrash, setCrashUploadEnabled, startCrashReporter } from "./crashReports";
@@ -91,6 +93,12 @@ app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 app.commandLine.appendSwitch("ignore-gpu-blocklist");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
 app.commandLine.appendSwitch("disable-gpu-sandbox");
+
+// `ocs-clip://` — arquivos da pasta de clipes pro editor (ver ClipRecorder.serveClip). Registro de
+// privilégios tem que acontecer antes do `ready`; `stream` habilita Range/seek no <video>.
+protocol.registerSchemesAsPrivileged([
+  { scheme: CLIP_PROTOCOL, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+]);
 
 // `assets/icon.png` (empacotado via `files` no electron-builder.yml). Antes apontava pra
 // `build/icon.png`, que não existe — bandeja e janela ficavam sem logo.
@@ -504,6 +512,7 @@ ipcMain.on("update:install", () => {
 });
 
 app.whenReady().then(() => {
+  protocol.handle(CLIP_PROTOCOL, (request) => clipRecorder.serveClip(request));
   createWindow();
   createTray();
   setupAutoUpdater();
@@ -1325,6 +1334,7 @@ const clipRecorder = new ClipRecorder(
   (path) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path);
   },
+  () => ntHwnd,
 );
 ipcMain.handle("clip:get-status", () => clipRecorder.status());
 ipcMain.handle("clip:update-settings", (_event, patch: Partial<ClipSettings>) => clipRecorder.updateSettings(patch ?? {}));
@@ -1340,6 +1350,23 @@ ipcMain.handle("clip:delete", async (_event, path: unknown) => {
   if (typeof path !== "string" || !clipRecorder.isClipPath(path)) return false;
   await shell.trashItem(path);
   return true;
+});
+// Editor de clipes: salva SEMPRE como arquivo novo (o original fica intacto).
+ipcMain.handle("clip:save-edited", async (_event, name: unknown, data: unknown) => {
+  if (typeof name !== "string" || !(data instanceof Uint8Array)) return null;
+  const path = await clipRecorder.saveEditedClip(name, data);
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path);
+  return path;
+});
+ipcMain.handle("clip:duplicate", async (_event, path: unknown, name: unknown) => {
+  if (typeof path !== "string" || typeof name !== "string" || !clipRecorder.isClipPath(path)) return null;
+  const out = await clipRecorder.duplicateClip(path, name);
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", out);
+  return out;
+});
+ipcMain.handle("clip:rename", async (_event, path: unknown, name: unknown) => {
+  if (typeof path !== "string" || typeof name !== "string" || !clipRecorder.isClipPath(path)) return null;
+  return clipRecorder.renameClip(path, name);
 });
 ipcMain.handle("clip:open-folder", async () => {
   const dir = clipRecorder.clipsDir();

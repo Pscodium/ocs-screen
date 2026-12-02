@@ -739,9 +739,13 @@ Napi::Value InitEncoderTier(const Napi::CallbackInfo& info) {
         ? ParseCodec(info[3].As<Napi::String>().Utf8Value())
         : VideoCodecType::H264;
 
+    // `info[4]` = true → modo gravação (só o tier "clip" usa, ver EncoderCore::SetArchivalMode).
+    const bool archival = info.Length() > 4 && info[4].ToBoolean().Value();
+
     std::lock_guard<std::mutex> lock(g_encoderMutex);
     auto& slot = EncoderSlotForTier(tier);
     slot = std::make_unique<EncoderCore>();
+    slot->SetArchivalMode(archival);
     bool ok = slot->Initialize(ActiveDevice(), ActiveWidth(), ActiveHeight(), fps, bitrateBps, codec) &&
               slot->GetActiveCodec() == codec;
     if (!ok) slot.reset();
@@ -1127,8 +1131,10 @@ Napi::Value InitClipAudio(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     const bool apps = info.Length() > 0 && info[0].ToBoolean().Value();
     const bool mic = info.Length() > 1 && info[1].ToBoolean().Value();
+    // `info[2]` = supressão de ruído no mic (RNNoise).
+    const bool denoise = info.Length() > 2 && info[2].ToBoolean().Value();
     g_clipAudioCore = std::make_unique<AudioCaptureCore>();
-    bool ok = g_clipAudioCore->InitializeForClip(apps, mic);
+    bool ok = g_clipAudioCore->InitializeForClip(apps, mic, denoise);
     Napi::Object result = Napi::Object::New(env);
     result.Set("ok", ok);
     std::vector<std::wstring> names = ok ? g_clipAudioCore->CapturedExeNames() : std::vector<std::wstring>{};
@@ -1137,6 +1143,70 @@ Napi::Value InitClipAudio(const Napi::CallbackInfo& info) {
     result.Set("sources", arr);
     if (!ok) g_clipAudioCore.reset();
     return result;
+}
+
+// Resolução da captura ativa (pixels) — o clipe calcula o bitrate pela qualidade escolhida.
+Napi::Value GetCaptureSize(const Napi::CallbackInfo& info) {
+    Napi::Object obj = Napi::Object::New(info.Env());
+    obj.Set("width", ActiveWidth());
+    obj.Set("height", ActiveHeight());
+    return obj;
+}
+
+// Nome "bonito" do app dono de uma janela (clipe salvo como "<app> - <data>"): FileDescription do
+// executável (ex.: "Rocket League", "Google Chrome"), senão o nome do .exe, senão o título.
+// `info[0]` = HWND (0/ausente = janela em primeiro plano). Retorna "" pro próprio app, área de
+// trabalho ou nada achado.
+static std::wstring ExeDescription(const std::wstring& path) {
+    DWORD handle = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+    if (!size) return L"";
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return L"";
+    struct LangCp { WORD lang; WORD cp; };
+    LangCp* langs = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&langs), &len) || len < sizeof(LangCp)) return L"";
+    wchar_t key[64];
+    swprintf_s(key, L"\\StringFileInfo\\%04x%04x\\FileDescription", langs[0].lang, langs[0].cp);
+    wchar_t* desc = nullptr;
+    if (!VerQueryValueW(data.data(), key, reinterpret_cast<void**>(&desc), &len) || !desc || len <= 1) return L"";
+    return std::wstring(desc);
+}
+
+Napi::Value GetWindowAppName(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    HWND hwnd = (info.Length() > 0 && info[0].IsNumber() && info[0].As<Napi::Number>().Int64Value() != 0)
+        ? reinterpret_cast<HWND>(static_cast<intptr_t>(info[0].As<Napi::Number>().Int64Value()))
+        : GetForegroundWindow();
+    if (!hwnd || hwnd == GetShellWindow()) return Napi::String::New(env, "");
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, 64);
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Shell_TrayWnd") == 0) return Napi::String::New(env, "");
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return Napi::String::New(env, "");
+    std::wstring name;
+    if (HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t path[MAX_PATH * 2];
+        DWORD n = MAX_PATH * 2;
+        if (QueryFullProcessImageNameW(proc, 0, path, &n)) {
+            name = ExeDescription(path);
+            if (name.empty()) {
+                std::wstring p(path, n);
+                size_t slash = p.find_last_of(L"\\/");
+                name = slash == std::wstring::npos ? p : p.substr(slash + 1);
+                if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0) name.resize(name.size() - 4);
+            }
+        }
+        CloseHandle(proc);
+    }
+    if (name.empty()) {
+        wchar_t title[256] = {};
+        GetWindowTextW(hwnd, title, 256);
+        name = title;
+    }
+    return Napi::String::New(env, WideToUtf8(name));
 }
 
 Napi::Value DestroyClipAudio(const Napi::CallbackInfo& info) {
@@ -1681,6 +1751,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("destroyAudioCapture", Napi::Function::New(env, DestroyAudioCapture));
     exports.Set("pollAudioPackets", Napi::Function::New(env, PollAudioPackets));
     exports.Set("initClipAudio", Napi::Function::New(env, InitClipAudio));
+    exports.Set("getCaptureSize", Napi::Function::New(env, GetCaptureSize));
+    exports.Set("getWindowAppName", Napi::Function::New(env, GetWindowAppName));
     exports.Set("destroyClipAudio", Napi::Function::New(env, DestroyClipAudio));
     exports.Set("pollClipAudioPackets", Napi::Function::New(env, PollClipAudioPackets));
     exports.Set("getClipAudioStats", Napi::Function::New(env, GetClipAudioStats));

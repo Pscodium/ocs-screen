@@ -2460,3 +2460,279 @@ select {
   gap: 0.25rem;
   padding: 0 0.5rem 0.5rem;
 }
+
+/* ---------- Editor de clipe (aba "Clipes" → ClipEditor) ---------- */
+.clip-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+}
+
+.clip-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.clip-editor-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-editor-head-actions {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.clip-editor-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  max-height: 52vh;
+  cursor: pointer;
+}
+
+.clip-editor-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.clip-editor-bigplay {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: white;
+  pointer-events: none;
+}
+
+.clip-editor-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.clip-editor-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.clip-editor-volume {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.clip-editor-volume input {
+  width: 90px;
+  accent-color: var(--accent);
+}
+
+.clip-timeline {
+  position: relative;
+  height: 64px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.clip-timeline-dragging {
+  cursor: grabbing;
+}
+
+.clip-timeline-thumbs {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.clip-timeline-thumbs canvas {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+
+.clip-timeline-dim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.62);
+  pointer-events: none;
+}
+
+.clip-timeline-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 3px solid var(--accent);
+  border-left-width: 0;
+  border-right-width: 0;
+  pointer-events: none;
+}
+
+.clip-timeline-handle {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 12px;
+  background: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+.clip-timeline-handle::after {
+  content: "";
+  width: 2px;
+  height: 40%;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.clip-timeline-handle-start {
+  left: 0;
+  border-radius: 6px 0 0 6px;
+}
+
+.clip-timeline-handle-end {
+  right: 0;
+  border-radius: 0 6px 6px 0;
+}
+
+.clip-timeline-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: white;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.clip-editor-trim-info {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.clip-editor-trim-info strong {
+  color: var(--text);
+}
+
+.clip-editor-hint {
+  margin-left: auto;
+  font-size: 0.76rem;
+}
+
+.clip-editor-footer {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.clip-editor-name {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex: 1;
+  min-width: 220px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.clip-editor-name input {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem;
+  font: inherit;
+  font-size: 0.9rem;
+  user-select: text;
+}
+
+.clip-editor-name input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+
+.clip-editor-footer-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.clip-editor-progress {
+  position: relative;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  font-size: 0.8rem;
+}
+
+.clip-editor-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  transition: width 0.15s linear;
+}
+
+.clip-editor-progress span {
+  position: relative;
+}
+
+.clip-editor-message {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--live);
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.clip-editor-message-error {
+  color: var(--danger);
+}
+
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ClipFile } from "../../../preload/clipTypes";
-import { FilmIcon, FolderIcon, PlayIcon, TrashIcon } from "./Icons";
+import { ClipEditor } from "./ClipEditor";
+import { FilmIcon, FolderIcon, PlayIcon, ScissorsIcon, TrashIcon } from "./Icons";
 
 function formatSize(bytes: number): string {
   return bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
@@ -11,10 +12,12 @@ function formatDate(ms: number): string {
 }
 
 // Aba "Clipes" (recurso experimental) — clipes salvos em Vídeos\OCS Screen, mais novo primeiro.
-// Clique abre no player padrão do Windows; atualiza sozinha quando um clipe novo é salvo.
+// Clique abre o editor (ClipEditor: prévia + corte salvo como clipe novo); atualiza sozinha quando
+// um clipe novo é salvo.
 export function ClipsBrowser() {
   const [clips, setClips] = useState<ClipFile[] | null>(null);
   const [shortcut, setShortcut] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ClipFile | null>(null);
 
   const refresh = useCallback(() => {
     window.screenshare.clip.list().then(setClips).catch(() => setClips([]));
@@ -31,6 +34,23 @@ export function ClipsBrowser() {
     await window.screenshare.clip.remove(clip.path);
     refresh();
   };
+
+  if (editing) {
+    return (
+      <ClipEditor
+        key={editing.path}
+        clip={editing}
+        onClose={() => {
+          setEditing(null);
+          refresh();
+        }}
+        onDeleted={() => {
+          setEditing(null);
+          refresh();
+        }}
+      />
+    );
+  }
 
   return (
     <>
@@ -68,7 +88,7 @@ export function ClipsBrowser() {
         <div className="room-grid">
           {clips.map((clip) => (
             <div key={clip.path} className="clip-card">
-              <button className="clip-card-thumb" onClick={() => void window.screenshare.clip.open(clip.path)} title="Abrir no player">
+              <button className="clip-card-thumb" onClick={() => setEditing(clip)} title="Abrir no editor">
                 {clip.thumbnail ? <img src={clip.thumbnail} alt="" /> : <FilmIcon size={28} />}
                 <span className="clip-card-play">
                   <PlayIcon size={18} />
@@ -83,6 +103,9 @@ export function ClipsBrowser() {
                 </span>
               </div>
               <div className="clip-card-actions">
+                <button className="icon-btn" onClick={() => setEditing(clip)} title="Cortar / editar">
+                  <ScissorsIcon size={15} />
+                </button>
                 <button className="icon-btn" onClick={() => void window.screenshare.clip.show(clip.path)} title="Mostrar na pasta">
                   <FolderIcon size={15} />
                 </button>
