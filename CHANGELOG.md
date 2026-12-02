@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.2 — 2026-12-02
+
+### Novidades
+- **Clipes direto do card da transmissão.** Ao salvar um clipe durante a live, aparece um marcador no card com a quantidade de clipes salvos nesta transmissão. Clique nele para ver esses clipes e abrir o editor sem precisar encerrar a transmissão.
+
+### Melhorias
+- **Som de clipe salvo só no atalho.** Salvar um corte no editor não toca mais o som de confirmação.
+
 ## 1.9.1 — 2026-12-02
 
 ### Novidades
