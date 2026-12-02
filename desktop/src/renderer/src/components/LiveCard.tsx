@@ -6,6 +6,7 @@ import { isSoftwareEncoder } from "../services/codecs";
 import type { CaptureSource, RoomSocialMessage } from "../../../preload/index";
 import { useNow } from "../hooks/useNow";
 import { LivePreview } from "./LivePreview";
+import { LiveClipsPanel } from "./LiveClipsPanel";
 import { formatDuration, viewersLabel } from "../utils/format";
 import {
   AlertIcon,
@@ -16,6 +17,7 @@ import {
   CursorIcon,
   EyeIcon,
   EyeOffIcon,
+  FilmIcon,
   LockIcon,
   PingIcon,
   StopIcon,
@@ -128,6 +130,20 @@ export function LiveCard({
 }: LiveCardProps) {
   const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Clipes salvos NESTA transmissão (o card vive do início ao fim da live, inclusive na troca de
+  // fonte) — contador por transmissão, não pela pasta inteira. Cortes feitos pelo painel entram
+  // na lista, mas só o atalho conta no marcador.
+  const [sessionClips, setSessionClips] = useState<string[]>([]);
+  const [capturedCount, setCapturedCount] = useState(0);
+  const [clipsOpen, setClipsOpen] = useState(false);
+  useEffect(
+    () =>
+      window.screenshare.clip.onSaved((path, kind) => {
+        setSessionClips((prev) => (prev.includes(path) ? prev : [...prev, path]));
+        if (kind === "capture") setCapturedCount((n) => n + 1);
+      }),
+    [],
+  );
   // Card monta quando a transmissão entra no ar (e continua montado na troca de fonte) — serve de
   // início pro contador de duração.
   const [startedAt] = useState(() => Date.now());
@@ -242,6 +258,18 @@ export function LiveCard({
               aria-label={LEVEL_TITLE[interactions]}
             >
               <PingIcon size={15} level={interactions} />
+            </button>
+          )}
+          {capturedCount > 0 && (
+            <button
+              key={capturedCount}
+              className="icon-btn live-clips-btn"
+              onClick={() => setClipsOpen(true)}
+              title={`${capturedCount} ${capturedCount === 1 ? "clipe salvo" : "clipes salvos"} nesta transmissão — abrir editor`}
+              aria-label={`Clipes desta transmissão (${capturedCount})`}
+            >
+              <FilmIcon size={15} />
+              <span className="live-clips-badge">{capturedCount > 99 ? "99+" : capturedCount}</span>
             </button>
           )}
           <button
@@ -418,6 +446,8 @@ export function LiveCard({
           </span>
         ))}
       </div>
+
+      {clipsOpen && <LiveClipsPanel sessionPaths={sessionClips} onClose={() => setClipsOpen(false)} />}
 
       {pickerOpen && (
         <SourcePicker

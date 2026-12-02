@@ -2736,3 +2736,49 @@ select {
 .link-btn:hover {
   text-decoration: underline;
 }
+
+/* ---------- Clipes da transmissão (widget ao vivo) ---------- */
+.live-clips-btn {
+  position: relative;
+  animation: live-clips-pop 0.45s ease-out;
+}
+
+.live-clips-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+@keyframes live-clips-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+
+.live-clips-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.live-clips-body,
+.live-clips-editor {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem;
+}

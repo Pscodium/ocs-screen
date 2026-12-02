@@ -23,7 +23,9 @@ export function App() {
   useEffect(() => {
     window.screenshare.clip.getStatus().then((st) => setClipsEnabled(st.settings.enabled)).catch(() => {});
     const offStatus = window.screenshare.clip.onStatus((st) => setClipsEnabled(st.settings.enabled));
-    const offSaved = window.screenshare.clip.onSaved(() => playClipSavedSound());
+    const offSaved = window.screenshare.clip.onSaved((_path, kind) => {
+      if (kind === "capture") playClipSavedSound();
+    });
     return () => {
       offStatus();
       offSaved();

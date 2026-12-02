@@ -71,6 +71,9 @@ export interface ClipStatus {
   lastError: string | null;
 }
 
+// Origem do evento "clip:saved": atalho durante a transmissão ou editor (corte/duplicar).
+export type ClipSavedKind = "capture" | "edit";
+
 export interface ClipFile {
   name: string;
   path: string;

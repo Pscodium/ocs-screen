@@ -1332,7 +1332,7 @@ const clipRecorder = new ClipRecorder(
   },
   // Clipe salvo: o renderer toca o som de confirmação e atualiza a aba "Clipes".
   (path) => {
-    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path);
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path, "capture");
   },
   () => ntHwnd,
 );
@@ -1355,13 +1355,13 @@ ipcMain.handle("clip:delete", async (_event, path: unknown) => {
 ipcMain.handle("clip:save-edited", async (_event, name: unknown, data: unknown) => {
   if (typeof name !== "string" || !(data instanceof Uint8Array)) return null;
   const path = await clipRecorder.saveEditedClip(name, data);
-  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path);
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", path, "edit");
   return path;
 });
 ipcMain.handle("clip:duplicate", async (_event, path: unknown, name: unknown) => {
   if (typeof path !== "string" || typeof name !== "string" || !clipRecorder.isClipPath(path)) return null;
   const out = await clipRecorder.duplicateClip(path, name);
-  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", out);
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:saved", out, "edit");
   return out;
 });
 ipcMain.handle("clip:rename", async (_event, path: unknown, name: unknown) => {

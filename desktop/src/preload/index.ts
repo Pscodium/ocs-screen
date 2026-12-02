@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import type { ClipFile, ClipSettings, ClipStatus } from "./clipTypes";
-export type { ClipFile, ClipSettings, ClipStatus };
+import type { ClipFile, ClipSavedKind, ClipSettings, ClipStatus } from "./clipTypes";
+export type { ClipFile, ClipSavedKind, ClipSettings, ClipStatus };
 
 export type RoomSocialMessage =
   | { type: "social"; event: "presence"; viewers: string[]; anonymous: number }
@@ -198,8 +198,10 @@ const api = {
     saveEdited: (name: string, data: Uint8Array): Promise<string | null> => ipcRenderer.invoke("clip:save-edited", name, data),
     duplicate: (path: string, name: string): Promise<string | null> => ipcRenderer.invoke("clip:duplicate", path, name),
     rename: (path: string, name: string): Promise<string | null> => ipcRenderer.invoke("clip:rename", path, name),
-    onSaved: (callback: (path: string) => void) => {
-      const listener = (_event: IpcRendererEvent, path: string) => callback(path);
+    // kind: "capture" = clipe novo do atalho (toca o som, conta no widget); "edit" = corte/cópia
+    // salvo pelo editor.
+    onSaved: (callback: (path: string, kind: ClipSavedKind) => void) => {
+      const listener = (_event: IpcRendererEvent, path: string, kind: ClipSavedKind) => callback(path, kind);
       ipcRenderer.on("clip:saved", listener);
       return () => {
         ipcRenderer.removeListener("clip:saved", listener);
