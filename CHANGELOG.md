@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.1 — 2026-12-02
+
+### Novidades
+- **Editor de clipes.** Clique num clipe na aba Clipes para assistir, cortar o trecho que quiser com as alças da linha do tempo e salvar como um clipe novo. O original fica intacto e o corte sai na mesma qualidade, sem perda.
+- **Qualidade do clipe.** Escolha entre Padrão, Alta e Máxima nas configurações dos clipes. Alta e Máxima deixam o vídeo bem mais nítido em movimento e em texto, com arquivos maiores.
+- **Redução de ruído no microfone.** Tira ventilador, teclado e chiado de fundo da sua voz no clipe. Vem ligada e pode ser desligada nas configurações.
+
+### Melhorias
+- **Clipes com o nome do jogo ou app.** Os clipes agora são salvos como "Nome do app - data" (por exemplo, "Rocket League - 2026-12-02 14-03-11").
+
 ## 1.9.0 — 2026-12-01
 
 ### Novidades
