@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <opus.h>
 
+typedef struct DenoiseState DenoiseState;
+
 // Captura de áudio pro pipeline nativo (DXGI/WGC→NVENC→libdatachannel, ver docs/NATIVE_CAPTURE.md).
 //
 // Arquitetura (revisão — "mixer por app"): em vez de UM loopback do sistema inteiro com UM processo
@@ -77,8 +79,9 @@ public:
     // CLIPE (experimental, ver docs/planned/CLIP-RECORDER.md) — mixagem própria, independente da
     // transmissão: `includeApps` = todo app tocando áudio SEM lista de exclusão (o Discord entra —
     // no clipe a call faz parte do momento; só o próprio app fica de fora, senão eco), `includeMic`
-    // = microfone padrão do Windows (só a captura, não o "retorno"). Sem callback: lido por poll.
-    bool InitializeForClip(bool includeApps, bool includeMic);
+    // = microfone padrão do Windows (só a captura, não o "retorno"), `denoiseMic` = passa o mic
+    // pelo RNNoise (supressão de ruído, ver `DenoiseMic`). Sem callback: lido por poll.
+    bool InitializeForClip(bool includeApps, bool includeMic, bool denoiseMic);
 
     // Troca a lista de exclusão AO VIVO — fontes que passaram a ser excluídas saem na hora, as que
     // deixaram de ser entram no próximo refresh.
@@ -127,6 +130,12 @@ private:
         // ficam colados mesmo com arredondamento do QPC (evita estalo de 1 amostra de buraco).
         int64_t nextSample = 0;
         bool hasNext = false;
+        // Supressão de ruído (só o mic do clipe): RNNoise trabalha em blocos mono de 480 amostras
+        // (10ms) — `dnIn` acumula o que chegou e ainda não fecha um bloco, `dnStart` = amostra da
+        // linha do tempo do 1º valor de `dnIn`. Liberado em `ReleaseSource`.
+        DenoiseState* denoise = nullptr;
+        std::vector<float> dnIn;
+        int64_t dnStart = 0;
     };
 
     bool Start(const std::vector<std::wstring>& excludedExeNames);
@@ -144,6 +153,8 @@ private:
     void ReleaseSource(Source& source);
     void DrainSource(Source& source);
     void MixInto(int64_t startSample, const float* data, uint32_t frames, bool silent);
+    // Mic com RNNoise: acumula em blocos de 10ms, denoisa e mixa (mono duplicado nos 2 canais).
+    void DenoiseMic(Source& source, int64_t startSample, const float* data, uint32_t frames, bool silent);
     void EncodeReadyFrames();
     int64_t SampleAtUs(int64_t us) const;
     bool CreateEncoder();
@@ -155,7 +166,11 @@ private:
     bool systemMode_ = false;
     bool includeApps_ = true;
     bool includeMic_ = false;
+    bool denoiseMic_ = false;
     bool micActive_ = false;
+    // Quanto o mixer espera antes de fechar um trecho (ver kMixLatencySamples no .cpp) — o clipe
+    // não tem pressa (arquivo local) e o RNNoise segura até 10ms + 10ms de atraso do modelo.
+    int64_t mixLatencySamples_ = 0;
     HWND windowHwnd_ = nullptr;
     std::vector<std::wstring> excludedLower_;
     std::vector<Source> sources_;

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <avrt.h>
 #include "QpcClock.h"
+#include "rnnoise.h"
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::ClassicCom;
@@ -38,6 +39,11 @@ constexpr int64_t kSamplesPerOpusFrame = 480;
 // Pacote que chega DEPOIS disso perde o trecho que já foi
 // fechado (vira um buraco curto, contado em `audioLate`) — por isso não dá pra ser muito apertado.
 constexpr int64_t kMixLatencySamples = kSampleRate * 15 / 1000;
+// Clipe: arquivo local, latência não importa — folga maior cobre o bloco de 10ms do RNNoise + o
+// atraso de 10ms do próprio modelo sem perder trecho (`lateSamples`).
+constexpr int64_t kClipMixLatencySamples = kSampleRate * 80 / 1000;
+// RNNoise: bloco fixo de 10ms @48kHz; a saída sai 1 bloco atrasada em relação à entrada.
+constexpr int kDenoiseFrame = 480;
 // Período da thread de áudio — o engine do Windows entrega pacotes a cada ~10ms; drenar a cada 5ms
 // mantém o atraso de chegada perto disso (medido: `audioLag` máx ~7ms com a ativação de fontes fora desta thread) e a folga acima curta.
 constexpr auto kWorkerPeriod = std::chrono::milliseconds(5);
@@ -234,17 +240,21 @@ std::vector<AudioAppInfo> AudioCaptureCore::ListAudioApps() {
     return apps;
 }
 
-bool AudioCaptureCore::InitializeForClip(bool includeApps, bool includeMic) {
+bool AudioCaptureCore::InitializeForClip(bool includeApps, bool includeMic, bool denoiseMic) {
     Shutdown();
     systemMode_ = true;
     windowHwnd_ = nullptr;
     includeApps_ = includeApps;
     includeMic_ = includeMic;
+    denoiseMic_ = includeMic && denoiseMic;
+    mixLatencySamples_ = kClipMixLatencySamples;
     return Start({});
 }
 
 bool AudioCaptureCore::InitializeForSystem(const std::vector<std::wstring>& excludedExeNames) {
     Shutdown();
+    denoiseMic_ = false;
+    mixLatencySamples_ = kMixLatencySamples;
     systemMode_ = true;
     includeApps_ = true;
     includeMic_ = false;
@@ -254,6 +264,8 @@ bool AudioCaptureCore::InitializeForSystem(const std::vector<std::wstring>& excl
 
 bool AudioCaptureCore::InitializeForWindow(HWND hwnd, const std::vector<std::wstring>& excludedExeNames) {
     Shutdown();
+    denoiseMic_ = false;
+    mixLatencySamples_ = kMixLatencySamples;
     systemMode_ = false;
     windowHwnd_ = hwnd;
     includeApps_ = true;
@@ -511,12 +523,23 @@ bool AudioCaptureCore::ActivateMicSource(Source& out) {
         ReleaseSource(source);
         return false;
     }
-    fprintf(stderr, "[AudioCaptureCore] microfone adicionado ao clipe.\n");
+    if (denoiseMic_ && !IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE)) {
+        // RNNoise compilado com SSE4.1 (binding.gyp) — CPU muito antiga sem isso cairia com
+        // instrução ilegal; segue com o mic sem filtro.
+        fprintf(stderr, "[AudioCaptureCore] CPU sem SSE4.1 — mic sem supressão de ruído.\n");
+    } else if (denoiseMic_) {
+        // Modelo padrão embutido (rnnoise_data.c). Falhar aqui não derruba o mic — só sai sem filtro.
+        source.denoise = rnnoise_create(nullptr);
+        if (!source.denoise) fprintf(stderr, "[AudioCaptureCore] RNNoise não iniciou — mic sem supressão de ruído.\n");
+    }
+    fprintf(stderr, "[AudioCaptureCore] microfone adicionado ao clipe%s.\n", source.denoise ? " (com supressão de ruído)" : "");
     out = source;
     return true;
 }
 
 void AudioCaptureCore::ReleaseSource(Source& source) {
+    if (source.denoise) rnnoise_destroy(source.denoise);
+    source.denoise = nullptr;
     if (source.client) source.client->Stop();
     if (source.capture) source.capture->Release();
     if (source.client) source.client->Release();
@@ -650,12 +673,46 @@ void AudioCaptureCore::DrainSource(Source& source) {
         if (source.hasNext && !(flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && std::llabs(start - source.nextSample) <= 96) {
             start = source.nextSample;
         }
-        MixInto(start, reinterpret_cast<const float*>(data), frames, (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+        const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+        if (source.denoise) DenoiseMic(source, start, reinterpret_cast<const float*>(data), frames, silent);
+        else MixInto(start, reinterpret_cast<const float*>(data), frames, silent);
         source.nextSample = start + frames;
         source.hasNext = true;
 
         source.capture->ReleaseBuffer(frames);
     }
+}
+
+void AudioCaptureCore::DenoiseMic(Source& source, int64_t startSample, const float* data, uint32_t frames, bool silent) {
+    // Pulo na linha do tempo (descontinuidade / pacote fora de ordem) — descarta o bloco parcial e
+    // recomeça daqui; o estado interno do RNNoise segue (só perde 10ms de contexto).
+    if (source.dnIn.empty() || source.dnStart + static_cast<int64_t>(source.dnIn.size()) != startSample) {
+        source.dnIn.clear();
+        source.dnStart = startSample;
+    }
+    // Downmix pra mono na escala de int16 que o RNNoise espera (o WASAPI já entrega float estéreo;
+    // mic mono vem duplicado nos 2 canais).
+    for (uint32_t i = 0; i < frames; i++) {
+        const float v = silent || !data ? 0.f : (data[i * kChannels] + data[i * kChannels + 1]) * 0.5f;
+        source.dnIn.push_back(v * 32768.f);
+    }
+    float out[kDenoiseFrame];
+    float stereo[kDenoiseFrame * kChannels];
+    size_t consumed = 0;
+    while (source.dnIn.size() - consumed >= static_cast<size_t>(kDenoiseFrame)) {
+        rnnoise_process_frame(source.denoise, out, source.dnIn.data() + consumed);
+        for (int i = 0; i < kDenoiseFrame; i++) {
+            const float v = out[i] / 32768.f;
+            stereo[i * kChannels] = v;
+            stereo[i * kChannels + 1] = v;
+        }
+        // Saída do RNNoise = bloco ANTERIOR (atraso fixo de 1 bloco) — volta 480 amostras pra
+        // manter o mic alinhado com o vídeo e com o resto da mixagem.
+        MixInto(source.dnStart - kDenoiseFrame, stereo, kDenoiseFrame, false);
+        source.dnStart += kDenoiseFrame;
+        consumed += kDenoiseFrame;
+    }
+    if (consumed) source.dnIn.erase(source.dnIn.begin(), source.dnIn.begin() + consumed);
 }
 
 AudioCaptureCore::MixStats AudioCaptureCore::TakeMixStats() {
@@ -678,7 +735,7 @@ bool AudioCaptureCore::CreateEncoder() {
 }
 
 void AudioCaptureCore::EncodeReadyFrames() {
-    const int64_t readyUntil = SampleAtUs(QpcNowUs()) - kMixLatencySamples;
+    const int64_t readyUntil = SampleAtUs(QpcNowUs()) - (mixLatencySamples_ ? mixLatencySamples_ : kMixLatencySamples);
     // Thread parada por muito tempo (suspensão, debugger) — pula pra perto do "agora" em vez de
     // despejar segundos de silêncio de uma vez.
     if (readyUntil - mixBaseSample_ > kSampleRate) {

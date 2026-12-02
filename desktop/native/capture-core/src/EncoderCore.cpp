@@ -120,7 +120,12 @@ bool EncoderCore::InitializeNvenc(ID3D11Device* device, int width, int height, i
         // P4 (qualidade/velocidade equilibrada) + LOW_LATENCY — CLAUDE.md prioriza baixa latência
         // pra jogos/suporte remoto sobre nitidez máxima; P4 já é rápido o bastante pra manter
         // tempo real em qualquer GPU NVENC recente.
-        encoder_->CreateDefaultEncoderParams(&initializeParams_, codecGuid, NV_ENC_PRESET_P4_GUID, NV_ENC_TUNING_INFO_LOW_LATENCY);
+        // Clipe (`archival_`): tuning HIGH_QUALITY no mesmo P4. P5 foi medido (harness, 1080p60):
+        // +2.7ms por frame no encode síncrono do clipe, que roda no loop da transmissão — caro
+        // demais; P4+HQ custa o mesmo que o modo baixa latência (~6ms p50).
+        encoder_->CreateDefaultEncoderParams(&initializeParams_, codecGuid,
+            NV_ENC_PRESET_P4_GUID,
+            archival_ ? NV_ENC_TUNING_INFO_HIGH_QUALITY : NV_ENC_TUNING_INFO_LOW_LATENCY);
 
         initializeParams_.encodeWidth = static_cast<uint32_t>(width);
         initializeParams_.encodeHeight = static_cast<uint32_t>(height);
@@ -151,6 +156,17 @@ bool EncoderCore::InitializeNvenc(ID3D11Device* device, int width, int height, i
         // Sem B-frames — cada B-frame depende de um frame FUTURO, o que obriga o encoder a
         // segurar frames antes de devolver, direto contra baixa latência (CLAUDE.md §Latência).
         encodeConfig_.frameIntervalP = 1;
+        if (archival_) {
+            // Gravação: VBR com pico de 1.5x e VBV de 1s — o rate control distribui bits pelas cenas
+            // complexas em vez de derrubar qualidade frame a frame (o que o CBR com VBV de 3 frames
+            // faz de propósito na transmissão). AQ espacial: mais bits em áreas lisas/texto.
+            encodeConfig_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+            encodeConfig_.rcParams.maxBitRate = static_cast<uint32_t>(bitrateBps) / 2 * 3;
+            encodeConfig_.rcParams.vbvBufferSize = static_cast<uint32_t>(bitrateBps);
+            encodeConfig_.rcParams.vbvInitialDelay = encodeConfig_.rcParams.vbvBufferSize;
+            encodeConfig_.rcParams.enableAQ = 1;
+            encodeConfig_.rcParams.aqStrength = 0; // automático
+        }
         // GOP INFINITO — keyframe só sob demanda (`ForceKeyframe`: espectador novo, troca de tier,
         // decoder do espectador pedindo recuperação, frames descartados por congestionamento).
         // Antes era IDR fixo a cada 2s, pensado pra "recuperar de perda de pacote" — mas o vídeo

@@ -44,6 +44,11 @@ public:
     bool Initialize(ID3D11Device* device, int width, int height, int fps, int bitrateBps, VideoCodecType codec);
     void Destroy();
 
+    // Modo "gravação" (encoder do CLIPE): arquivo local, latência não importa — VBR com VBV de 1s,
+    // tuning HIGH_QUALITY e AQ espacial, em vez do CBR/VBV curto/low-latency da
+    // transmissão. Chamar ANTES de `Initialize`. Só vale pro NVENC (fallback de software ignora).
+    void SetArchivalMode(bool archival) { archival_ = archival; }
+
     // Copia `frame` (textura no MESMO device) pro buffer de entrada do NVENC e codifica. Cada
     // elemento do retorno é um pacote H.264 Annex-B (com start code 0x00000001) — pronto pra
     // gravar em arquivo .h264 puro ou (mais pra frente) empacotar em RTP.
@@ -126,6 +131,7 @@ private:
     NV_ENC_CONFIG encodeConfig_ = { NV_ENC_CONFIG_VER };
     VideoCodecType activeCodec_ = VideoCodecType::H264;
     NvencFailure nvencFailure_ = NvencFailure::None;
+    bool archival_ = false;
 
     bool InitializeNvenc(ID3D11Device* device, int width, int height, int fps, int bitrateBps, VideoCodecType codec);
 };

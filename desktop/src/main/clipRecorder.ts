@@ -12,23 +12,33 @@
 // Tudo isso só existe com o recurso ligado nas configurações (desligado por padrão) e com uma
 // transmissão nativa ativa.
 import { app, globalShortcut, nativeImage, Notification } from "electron";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { readdir, stat, writeFile } from "fs/promises";
-import { dirname, join, resolve } from "path";
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { copyFile, readdir, rename, stat, writeFile } from "fs/promises";
+import { basename, dirname, join, resolve } from "path";
+import { Readable } from "stream";
 import { ArrayBufferTarget, Muxer } from "mp4-muxer";
-import { DEFAULT_CLIP_SETTINGS, type ClipFile, type ClipSettings, type ClipStatus } from "../preload/clipTypes";
+import {
+  CLIP_QUALITY_PROFILES,
+  DEFAULT_CLIP_SETTINGS,
+  clipBitrateBps,
+  type ClipFile,
+  type ClipSettings,
+  type ClipStatus,
+} from "../preload/clipTypes";
 
 export type { ClipSettings, ClipStatus };
 
 export interface ClipAddon {
-  initEncoderTier(tier: "clip", fps: number, bitrateBps: number, codec: "h264"): boolean;
+  initEncoderTier(tier: "clip", fps: number, bitrateBps: number, codec: "h264", archival: boolean): boolean;
   destroyEncoderTier(tier: "clip"): void;
   hasEncoderTier(tier: "clip"): boolean;
   encodeCurrentFrameTier(tier: "clip"): Buffer[];
   encodePendingKeyframe(tier: "clip"): Buffer[];
   forceKeyframe(tier: "clip"): void;
   nowUs(): number;
-  initClipAudio(includeApps: boolean, includeMic: boolean): { ok: boolean; sources: string[] };
+  initClipAudio(includeApps: boolean, includeMic: boolean, denoiseMic: boolean): { ok: boolean; sources: string[] };
+  getCaptureSize(): { width: number; height: number };
+  getWindowAppName(hwnd: number): string;
   destroyClipAudio(): void;
   pollClipAudioPackets(): { data: Buffer; ptsUs: number }[];
   getClipAudioStats(): { maxArrivalLagMs: number; lateSamples: number; rms: number; sources: string[] };
@@ -58,8 +68,6 @@ const OPUS_FRAME_US = 10_000;
 // Lookahead do libopus a 48kHz (OPUS_APPLICATION_AUDIO) — vai no OpusHead pra o player descartar o
 // atraso do encoder em vez de usar o padrão de 80ms do muxer.
 const OPUS_PRESKIP = 312;
-// Teto de bitrate do encoder do clipe — arquivo local, não precisa acompanhar o AIMD da rede.
-const CLIP_MAX_BITRATE_BPS = 20_000_000;
 
 function settingsPath(): string {
   return join(app.getPath("userData"), "clip-settings.json");
@@ -81,7 +89,9 @@ function sanitize(s: Partial<ClipSettings>): ClipSettings {
     shortcut: typeof s.shortcut === "string" && s.shortcut.length > 0 && s.shortcut.length < 64 ? s.shortcut : d.shortcut,
     durationSec: s.durationSec === 15 || s.durationSec === 30 || s.durationSec === 60 ? s.durationSec : d.durationSec,
     includeMic: typeof s.includeMic === "boolean" ? s.includeMic : d.includeMic,
+    micNoiseSuppression: typeof s.micNoiseSuppression === "boolean" ? s.micNoiseSuppression : d.micNoiseSuppression,
     includeSystemAudio: typeof s.includeSystemAudio === "boolean" ? s.includeSystemAudio : d.includeSystemAudio,
+    quality: s.quality === "standard" || s.quality === "high" || s.quality === "max" ? s.quality : d.quality,
   };
 }
 
@@ -235,6 +245,8 @@ export class ClipRecorder {
   private addon: ClipAddon | null = null;
   private active = false;
   private fps = 60;
+  // Bitrate da transmissão (base do modo "standard") e o efetivo do encoder do clipe agora.
+  private streamBitrateBps = 0;
   private bitrateBps = 0;
   private video: VideoSample[] = [];
   private audio: AudioSample[] = [];
@@ -254,6 +266,8 @@ export class ClipRecorder {
   constructor(
     private readonly onStatus: (status: ClipStatus) => void,
     private readonly onSaved: (path: string) => void,
+    // HWND da janela transmitida (null = monitor inteiro) — dá nome ao arquivo do clipe.
+    private readonly sourceHwnd: () => number | null = () => null,
   ) {}
 
   getSettings(): ClipSettings {
@@ -267,6 +281,7 @@ export class ClipRecorder {
       settings: this.getSettings(),
       recording: this.active,
       bufferedSec: first !== undefined && last !== undefined ? Math.min(this.settings.durationSec, (last - first) / 1e6) : 0,
+      videoBitrateBps: this.active ? this.bitrateBps : 0,
       shortcutRegistered: this.shortcutRegistered,
       audioSources: this.audioSources,
       lastError: this.lastError,
@@ -283,10 +298,16 @@ export class ClipRecorder {
       console.error("[clip] falha ao salvar configurações:", err);
     }
     if (this.addon) {
-      const audioChanged = prev.includeMic !== this.settings.includeMic || prev.includeSystemAudio !== this.settings.includeSystemAudio;
+      const audioChanged =
+        prev.includeMic !== this.settings.includeMic ||
+        prev.includeSystemAudio !== this.settings.includeSystemAudio ||
+        prev.micNoiseSuppression !== this.settings.micNoiseSuppression;
       if (!this.settings.enabled && this.active) this.stopRecording();
       else if (this.settings.enabled && !this.active) this.startRecording();
-      else if (this.active && audioChanged) this.restartAudio();
+      else if (this.active) {
+        if (audioChanged) this.restartAudio();
+        if (prev.quality !== this.settings.quality) this.onEncodersRestarted();
+      }
       if (this.active && prev.shortcut !== this.settings.shortcut) this.registerShortcut();
     }
     this.emit();
@@ -297,7 +318,7 @@ export class ClipRecorder {
   onStreamStart(addon: ClipAddon, fps: number, bitrateBps: number): void {
     this.addon = addon;
     this.fps = fps;
-    this.bitrateBps = Math.min(bitrateBps, CLIP_MAX_BITRATE_BPS);
+    this.streamBitrateBps = bitrateBps;
     if (this.settings.enabled) this.startRecording();
   }
 
@@ -313,9 +334,12 @@ export class ClipRecorder {
     if (!this.active || !this.addon) return;
     this.addon.destroyEncoderTier("clip");
     this.video = [];
-    if (!this.addon.initEncoderTier("clip", this.fps, this.bitrateBps, "h264")) {
-      this.fail("O encoder do clipe não voltou depois da troca de fonte — clipe desligado nesta transmissão.");
+    if (!this.initVideoEncoder()) {
+      this.fail("O encoder do clipe não voltou depois da troca de fonte/qualidade — clipe desligado nesta transmissão.");
+      return;
     }
+    this.addon.forceKeyframe("clip");
+    this.emit();
   }
 
   // Chamado pelo loop da transmissão logo depois de codificar o frame capturado.
@@ -414,6 +438,101 @@ export class ClipRecorder {
     return join(app.getPath("videos"), "OCS Screen");
   }
 
+  // ---------- editor (aba "Clipes") ----------
+
+  // Handler do esquema `ocs-clip://clips/<nome>` — o <video> do editor busca por Range (seek),
+  // então responde 206 com o trecho pedido. Só arquivos .mp4 direto na pasta de clipes.
+  async serveClip(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
+    const path = join(this.clipsDir(), name);
+    if (!name || basename(name) !== name || !this.isClipPath(path)) return new Response(null, { status: 404 });
+    let size: number;
+    try {
+      size = (await stat(path)).size;
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "video/mp4",
+      "Accept-Ranges": "bytes",
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-cache",
+    };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
+    let start = 0;
+    let end = size - 1;
+    let status = 200;
+    if (range && (range[1] || range[2])) {
+      if (range[1]) {
+        start = Number(range[1]);
+        if (range[2]) end = Math.min(Number(range[2]), size - 1);
+      } else {
+        start = Math.max(0, size - Number(range[2])); // "bytes=-N" = últimos N bytes
+      }
+      if (start > end || start >= size) {
+        return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
+      }
+      status = 206;
+      headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+    }
+    headers["Content-Length"] = String(end - start + 1);
+    if (request.method === "HEAD" || size === 0) return new Response(null, { status, headers });
+    const body = Readable.toWeb(createReadStream(path, { start, end })) as unknown as ReadableStream<Uint8Array>;
+    return new Response(body, { status, headers });
+  }
+
+  // "Origem" do clipe: app da janela transmitida, ou — transmitindo o monitor — o app em primeiro
+  // plano na hora de salvar (o jogo, normalmente). Sem nada útil: "Clipe".
+  private sourceName(): string {
+    let name = "";
+    try {
+      name = this.addon?.getWindowAppName(this.sourceHwnd() ?? 0)?.trim() ?? "";
+    } catch {
+      // addon antigo / janela sumiu
+    }
+    return name || "Clipe";
+  }
+
+  // Nome livre vindo da UI → nome de arquivo seguro e único na pasta de clipes.
+  private uniqueClipPath(rawName: string, exceptPath?: string): string {
+    const base =
+      rawName
+        .replace(/\.mp4$/i, "")
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "")
+        .replace(/[. ]+$/, "")
+        .trim()
+        .slice(0, 120) || "Clipe";
+    const dir = this.clipsDir();
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    for (let i = 1; ; i++) {
+      const path = join(dir, i === 1 ? `${base}.mp4` : `${base} (${i}).mp4`);
+      if (path === exceptPath || !existsSync(path)) return path;
+    }
+  }
+
+  // Clipe editado (cortado no renderer, ver services/clipEditor.ts) salvo como arquivo NOVO —
+  // o original fica intacto.
+  async saveEditedClip(name: string, data: Uint8Array): Promise<string> {
+    const path = this.uniqueClipPath(name);
+    await writeFile(path, data);
+    console.log(`[clip] editado salvo ${path} (${(data.byteLength / 1e6).toFixed(1)} MB).`);
+    return path;
+  }
+
+  // Cópia sem corte (nada pra recodificar).
+  async duplicateClip(sourcePath: string, name: string): Promise<string> {
+    const path = this.uniqueClipPath(name);
+    await copyFile(sourcePath, path);
+    return path;
+  }
+
+  async renameClip(sourcePath: string, name: string): Promise<string> {
+    const path = this.uniqueClipPath(name, resolve(sourcePath));
+    if (path !== resolve(sourcePath)) await rename(sourcePath, path);
+    return path;
+  }
+
   // ---------- interno ----------
 
   private startRecording(): void {
@@ -422,7 +541,7 @@ export class ClipRecorder {
     this.video = [];
     this.audio = [];
     this.lastSps = this.lastPps = null;
-    if (!this.addon.initEncoderTier("clip", this.fps, this.bitrateBps, "h264")) {
+    if (!this.initVideoEncoder()) {
       this.fail("Não foi possível criar o encoder H.264 do clipe (limite de sessões do NVENC ou GPU sem suporte).");
       return;
     }
@@ -455,13 +574,25 @@ export class ClipRecorder {
     if (wasActive) this.emit();
   }
 
+  // Bitrate pela qualidade escolhida + resolução atual da captura; modo gravação no NVENC nas
+  // qualidades "high"/"max" (ver CLIP_QUALITY_PROFILES).
+  private initVideoEncoder(): boolean {
+    if (!this.addon) return false;
+    const { width, height } = this.addon.getCaptureSize();
+    const quality = this.settings.quality;
+    this.bitrateBps = clipBitrateBps(quality, width, height, this.fps, this.streamBitrateBps);
+    const ok = this.addon.initEncoderTier("clip", this.fps, this.bitrateBps, "h264", CLIP_QUALITY_PROFILES[quality].archival);
+    console.log(`[clip] encoder ${ok ? "ok" : "FALHOU"}: ${width}x${height}@${this.fps} qualidade=${quality} ${(this.bitrateBps / 1e6).toFixed(1)}Mbps`);
+    return ok;
+  }
+
   private restartAudio(): void {
     if (!this.addon) return;
     this.addon.destroyClipAudio();
     this.audio = [];
     this.audioSources = [];
     if (!this.settings.includeMic && !this.settings.includeSystemAudio) return;
-    const result = this.addon.initClipAudio(this.settings.includeSystemAudio, this.settings.includeMic);
+    const result = this.addon.initClipAudio(this.settings.includeSystemAudio, this.settings.includeMic, this.settings.micNoiseSuppression);
     if (!result.ok) {
       console.warn("[clip] mixagem de áudio do clipe não iniciou — clipe sai sem som.");
       return;
@@ -609,8 +740,8 @@ export class ClipRecorder {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
-    const name = `Clipe ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}.mp4`;
-    const path = join(dir, name);
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+    const path = this.uniqueClipPath(`${this.sourceName()} - ${stamp}`);
     await writeFile(path, Buffer.from(muxer.target.buffer));
     console.log(`[clip] salvo ${path} (${((endUs - startUs) / 1e6).toFixed(1)}s, ${video.length} frames, ${audio.length} pacotes de áudio).`);
     return path;

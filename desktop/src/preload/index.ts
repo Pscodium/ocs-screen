@@ -194,6 +194,10 @@ const api = {
     open: (path: string): Promise<void> => ipcRenderer.invoke("clip:open", path),
     show: (path: string): Promise<void> => ipcRenderer.invoke("clip:show", path),
     remove: (path: string): Promise<boolean> => ipcRenderer.invoke("clip:delete", path),
+    // Editor: salva o corte como arquivo NOVO (nome livre, o main deixa seguro/único).
+    saveEdited: (name: string, data: Uint8Array): Promise<string | null> => ipcRenderer.invoke("clip:save-edited", name, data),
+    duplicate: (path: string, name: string): Promise<string | null> => ipcRenderer.invoke("clip:duplicate", path, name),
+    rename: (path: string, name: string): Promise<string | null> => ipcRenderer.invoke("clip:rename", path, name),
     onSaved: (callback: (path: string) => void) => {
       const listener = (_event: IpcRendererEvent, path: string) => callback(path);
       ipcRenderer.on("clip:saved", listener);

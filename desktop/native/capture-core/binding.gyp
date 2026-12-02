@@ -15,9 +15,24 @@
             "src/StoreUpdate.cpp",
             "vendor/nvenc/NvEncoder.cpp",
             "vendor/nvenc/NvEncoderD3D11.cpp",
-            "../transport-core/src/TransportCore.cpp"
+            "../transport-core/src/TransportCore.cpp",
+            "vendor/rnnoise/src/denoise.c",
+            "vendor/rnnoise/src/rnn.c",
+            "vendor/rnnoise/src/pitch.c",
+            "vendor/rnnoise/src/kiss_fft.c",
+            "vendor/rnnoise/src/celt_lpc.c",
+            "vendor/rnnoise/src/nnet.c",
+            "vendor/rnnoise/src/nnet_default.c",
+            "vendor/rnnoise/src/parse_lpcnet_weights.c",
+            "vendor/rnnoise/src/rnnoise_tables.c",
+            "vendor/rnnoise/src/rnnoise_data.c"
+          ],
+          "defines": [
+            "OPUS_X86_MAY_HAVE_SSE",
+            "OPUS_X86_MAY_HAVE_SSE2"
           ],
           "include_dirs": [
+            "vendor/rnnoise/include",
             "<!@(node -p \"require('node-addon-api').include\")",
             "vendor/nvenc",
             "vendor/nvenc/Interface",
@@ -29,6 +44,7 @@
             "d3d11.lib",
             "dxgi.lib",
             "user32.lib",
+            "version.lib",
             "gdi32.lib",
             "avrt.lib",
             "ole32.lib",
