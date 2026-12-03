@@ -14,7 +14,7 @@ function formatDate(ms: number): string {
 // Aba "Clipes" (recurso experimental) — clipes salvos em Vídeos\OCS Screen, mais novo primeiro.
 // Clique abre o editor (ClipEditor: prévia + corte salvo como clipe novo); atualiza sozinha quando
 // um clipe novo é salvo.
-export function ClipsBrowser() {
+export function ClipsBrowser({ newClips = [] }: { newClips?: string[] }) {
   const [clips, setClips] = useState<ClipFile[] | null>(null);
   const [shortcut, setShortcut] = useState<string | null>(null);
   const [editing, setEditing] = useState<ClipFile | null>(null);
@@ -61,7 +61,7 @@ export function ClipsBrowser() {
             {clips && clips.length > 0 && <span className="count-pill">{clips.length}</span>}
           </h2>
           <p className="watch-subtitle">
-            Salvos em Vídeos\OCS Screen{shortcut ? ` — aperte ${shortcut} durante a transmissão pra criar um.` : "."}
+            Salvos em Vídeos\OCS Screen{shortcut ? ` — aperte ${shortcut} pra criar um.` : "."}
           </p>
         </div>
         <button className="btn-secondary clip-folder-btn" onClick={() => void window.screenshare.clip.openFolder()}>
@@ -87,9 +87,10 @@ export function ClipsBrowser() {
       ) : (
         <div className="room-grid">
           {clips.map((clip) => (
-            <div key={clip.path} className="clip-card">
+            <div key={clip.path} className={`clip-card ${newClips.includes(clip.path) ? "clip-card-new" : ""}`}>
               <button className="clip-card-thumb" onClick={() => setEditing(clip)} title="Abrir no editor">
                 {clip.thumbnail ? <img src={clip.thumbnail} alt="" /> : <FilmIcon size={28} />}
+                {newClips.includes(clip.path) && <span className="clip-card-new-tag">Novo</span>}
                 <span className="clip-card-play">
                   <PlayIcon size={18} />
                 </span>

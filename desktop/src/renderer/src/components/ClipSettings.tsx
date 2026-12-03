@@ -171,11 +171,29 @@ export function ClipSettings() {
               <span className="toggle-slider" />
             </span>
           </label>
+          <label className="toggle-row">
+            <span className="toggle-row-label">
+              Gravar sem transmissão
+              <span className="toggle-row-hint">
+                Clipa com o app aberto, mesmo sem transmitir (monitor principal). Usa a placa de vídeo o tempo todo.
+              </span>
+            </span>
+            <span className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={s.recordWithoutStream}
+                onChange={(e) => void update({ recordWithoutStream: e.target.checked })}
+              />
+              <span className="toggle-slider" />
+            </span>
+          </label>
 
           <p className="toggle-row-hint">
             {status.recording
               ? `Gravando — ${Math.floor(status.bufferedSec)}s no buffer. Aperte ${s.shortcut} pra salvar — os clipes ficam na aba "Clipes".`
-              : "Começa a gravar quando a transmissão iniciar."}
+              : s.recordWithoutStream
+                ? "Iniciando a gravação..."
+                : "Começa a gravar quando a transmissão iniciar."}
           </p>
           {status.lastError && <p className="toggle-row-hint">⚠ {status.lastError}</p>}
         </>

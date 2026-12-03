@@ -128,6 +128,7 @@ const api = {
       clip: { x: number; y: number; w: number; h: number },
     ) => ipcRenderer.send("capture:live-thumbnails", items, clip),
     topLevelWindows: (): Promise<number[]> => ipcRenderer.invoke("capture:top-level-windows"),
+    displaySignature: (): Promise<string> => ipcRenderer.invoke("capture:display-signature"),
     // Miniatura RGBA da transmissão no ar (pipeline nativo) — null sem frame pronto/fora do nativo.
     preview: (): Promise<{ width: number; height: number; data: Uint8Array } | null> => ipcRenderer.invoke("capture:preview"),
   },
@@ -187,6 +188,9 @@ const api = {
   // Clipe dos últimos N segundos (experimental) — ver main/clipRecorder.ts.
   clip: {
     getStatus: (): Promise<ClipStatus> => ipcRenderer.invoke("clip:get-status"),
+    // Miniatura ao vivo do monitor que o clipe sem transmissão grava (seletor de telas).
+    standbyPreview: (): Promise<{ monitorIndex: number; width: number; height: number; data: Uint8Array } | null> =>
+      ipcRenderer.invoke("clip:standby-preview"),
     updateSettings: (patch: Partial<ClipSettings>): Promise<ClipStatus> => ipcRenderer.invoke("clip:update-settings", patch),
     save: (): Promise<string | null> => ipcRenderer.invoke("clip:save"),
     openFolder: (): Promise<void> => ipcRenderer.invoke("clip:open-folder"),

@@ -15,11 +15,13 @@ import {
 } from "electron";
 import { join } from "path";
 import { userInfo } from "os";
-import { createWriteStream, mkdirSync, readFileSync, writeFileSync, type WriteStream } from "fs";
+import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { autoUpdater } from "electron-updater";
 import WebSocket from "ws";
 import { IceTelemetry, iceServerKinds } from "./iceTelemetry";
-import { ClipRecorder, type ClipAddon, type ClipSettings } from "./clipRecorder";
+import { ClipRecorder, loadClipSettings, type ClipAddon, type ClipSettings } from "./clipRecorder";
+import { ClipStandby, type StandbyAddon } from "./clipStandby";
+import { startTransportWorker, type TransportWorkerMsg } from "./transportWorker";
 import { CLIP_PROTOCOL } from "../preload/clipTypes";
 import { destroyPingOverlay, setPingOverlayCaptureExcluder, showPingEffect } from "./pingOverlay";
 import { destroyDiscordPresence, getDiscordUserName, setDiscordStreaming } from "./discordPresence";
@@ -93,6 +95,17 @@ app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 app.commandLine.appendSwitch("ignore-gpu-blocklist");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
 app.commandLine.appendSwitch("disable-gpu-sandbox");
+// Clipe sem transmissão: o capturer de tela padrão do Chromium (DXGI) duplica TODOS os monitores da
+// placa, então o preview ao vivo de qualquer tela no seletor impedia o clipe de capturar (medido:
+// "captura do monitor não iniciou" em loop). Com o capturer WGC do Chromium os dois convivem. Só
+// liga pra quem deixou o recurso ligado (a chave vale pro processo inteiro, decidida no início):
+// ligar no meio da sessão vale a partir da próxima abertura — até lá o seletor usa miniatura
+// estática nas outras telas.
+const CLIP_STANDBY_AT_LAUNCH = (() => {
+  const s = loadClipSettings();
+  return s.enabled && s.recordWithoutStream;
+})();
+if (CLIP_STANDBY_AT_LAUNCH) app.commandLine.appendSwitch("enable-features", "AllowWgcScreenCapturer");
 
 // `ocs-clip://` — arquivos da pasta de clipes pro editor (ver ClipRecorder.serveClip). Registro de
 // privilégios tem que acontecer antes do `ready`; `stream` habilita Range/seek no <video>.
@@ -512,6 +525,8 @@ ipcMain.on("update:install", () => {
 });
 
 app.whenReady().then(() => {
+  // Clipe sem transmissão (se o usuário ligou) — começa com o app aberto.
+  clipStandby.schedule(3000);
   protocol.handle(CLIP_PROTOCOL, (request) => clipRecorder.serveClip(request));
   createWindow();
   createTray();
@@ -539,6 +554,27 @@ app.on("window-all-closed", () => {
 // (best-effort, com timeout curto pra não travar o app fechando se o backend estiver fora do ar) e
 // deixa o quit seguir de verdade na segunda vez.
 let quitCleanupDone = false;
+// Clipe sem transmissão: a worker de captura precisa sair da chamada nativa antes do processo
+// encerrar (senão o addon é desmontado com ela usando o device — crash ao fechar).
+let clipStandbyQuitDone = false;
+app.on("before-quit", (event) => {
+  if (clipStandbyQuitDone || !clipStandby.isActive) return;
+  clipStandbyQuitDone = true;
+  event.preventDefault();
+  void clipStandby.stop().finally(() => app.quit());
+});
+
+// Transmissão sem sala (ou já limpa): ainda assim a worker do loop precisa sair antes do processo.
+let transportQuitDone = false;
+app.on("before-quit", (event) => {
+  if (transportQuitDone || (!ntWorker && !ntWorkerExit)) return;
+  if (ntActive && ntRoomId && ntBackendUrl && !quitCleanupDone) return; // o handler abaixo cuida
+  transportQuitDone = true;
+  event.preventDefault();
+  stopNativeTransport();
+  void (ntWorkerExit ?? Promise.resolve()).finally(() => app.quit());
+});
+
 app.on("before-quit", (event) => {
   destroyDiscordPresence();
   if (quitCleanupDone || !ntActive || !ntRoomId || !ntBackendUrl) return;
@@ -561,6 +597,7 @@ app.on("before-quit", (event) => {
       clearTimeout(timeout);
     } finally {
       stopNativeTransport();
+      await (ntWorkerExit ?? Promise.resolve());
       app.quit();
     }
   })();
@@ -784,11 +821,18 @@ ipcMain.handle("capture:list-sources", async (_event, options?: { windowsOnly?: 
   if (pauseNativeCapture) nativeCapture!.stop();
   let sources;
   try {
-    sources = await desktopCapturer.getSources({
-      types: windowsOnly ? ["window"] : screensOnly ? ["screen"] : ["screen", "window"],
-      thumbnailSize: THUMBNAIL_SIZE,
-      fetchWindowIcons: !screensOnly,
-    });
+    const getSources = () =>
+      desktopCapturer.getSources({
+        types: windowsOnly ? ["window"] : screensOnly ? ["screen"] : ["screen", "window"],
+        thumbnailSize: THUMBNAIL_SIZE,
+        fetchWindowIcons: !screensOnly,
+      });
+    // Clipe sem transmissão segura a Desktop Duplication do monitor principal — mesmo problema
+    // descrito acima (só "Tela cheia" aparecia no seletor).
+    // Atualização periódica só de telas (seletor aberto) devolve o cache, igual à transmissão
+    // acima — senão o clipe ganharia um buraco a cada poucos segundos.
+    if (screensOnly && clipStandby.isActive && lastScreenSources.length > 0) return lastScreenSources;
+    sources = windowsOnly ? await getSources() : await clipStandby.withCapturePaused(getSources);
   } finally {
     if (pauseNativeCapture) nativeCapture!.start(ntMonitorIndex!);
   }
@@ -844,13 +888,38 @@ ipcMain.on("capture:live-thumbnails", (event, items: unknown, clip: unknown) => 
 // Preview da própria transmissão (widget ao vivo) — só no pipeline nativo. Nunca espera a GPU (ver
 // addon.cpp `CapturePreview`); null quando ainda não há frame pronto.
 const PREVIEW_MAX_WIDTH = 320;
+const PREVIEW_INTERVAL_MS = 66;
+// A miniatura sai da worker da transmissão (usa o contexto D3D11, que é dela enquanto transmite) —
+// liga sob demanda e desliga sozinha quando o widget para de pedir (preview fechado/escondido).
 ipcMain.handle("capture:preview", () => {
-  if (!ntActive || !nativeCapture) return null;
-  const frame = nativeCapture.capturePreview(PREVIEW_MAX_WIDTH);
-  return frame && { width: frame.width, height: frame.height, data: new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength) };
+  if (!ntActive || !ntWorker) return null;
+  ntPreviewRequestedAt = Date.now();
+  if (!ntPreviewOn) {
+    ntPreviewOn = true;
+    ntWorker.postMessage("preview-on");
+    const idle = setInterval(() => {
+      if (ntActive && ntWorker && Date.now() - ntPreviewRequestedAt < 1000) return;
+      clearInterval(idle);
+      ntWorker?.postMessage("preview-off");
+      ntPreviewOn = false;
+      ntPreviewFrame = null;
+    }, 1000);
+  }
+  return ntPreviewFrame;
 });
 
+// Clipe sem transmissão gravando: miniatura ao vivo do monitor dele pro seletor de telas (ver
+// ClipStandby.requestPreview). null = sem standby / primeiro quadro ainda não saiu.
+ipcMain.handle("clip:standby-preview", () => clipStandby.requestPreview());
+
 ipcMain.handle("capture:top-level-windows", () => nativeCapture?.listTopLevelWindows() ?? []);
+// Assinatura barata dos monitores (id + área) — o seletor só refaz a print das telas quando ela muda.
+ipcMain.handle("capture:display-signature", () =>
+  screen
+    .getAllDisplays()
+    .map((d) => `${d.id}:${d.bounds.x},${d.bounds.y},${d.bounds.width}x${d.bounds.height}`)
+    .join("|"),
+);
 
 // Captura nativa (DXGI Desktop Duplication + Direct3D 11) — alternativa ao WGC-via-Chromium do
 // `desktopCapturer` acima. Ver docs/NATIVE_CAPTURE.md. Só existe em Windows; carregamento com
@@ -909,7 +978,7 @@ interface NativeCaptureAddon {
     windowClosed?: boolean;
     // Só no caminho de janela (WGC) — janela redimensionou desde o frame anterior. `width`/
     // `height` vêm junto quando `true`. Quem recebe precisa reiniciar o(s) encoder(es) NVENC (não
-    // aceitam mudar resolução em sessão) — ver runNativeTransportLoop.
+    // aceitam mudar resolução em sessão) — ver transportWorker.ts.
     resized?: boolean;
     width?: number;
     height?: number;
@@ -1053,9 +1122,10 @@ interface NativeCaptureAddon {
 }
 
 let nativeCapture: NativeCaptureAddon | null = null;
+const NATIVE_ADDON_PATH = join(__dirname, "../../native/capture-core/build/Release/capture_core.node");
 try {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  nativeCapture = require(join(__dirname, "../../native/capture-core/build/Release/capture_core.node"));
+  nativeCapture = require(NATIVE_ADDON_PATH);
   if (!nativeCapture?.initialize()) {
     console.error("[native-capture] initialize() retornou false — addon carregou mas D3D11/DXGI falhou.");
     nativeCapture = null;
@@ -1077,12 +1147,16 @@ let timeoutsSinceStats = 0;
 let lastStatsAt = 0;
 
 function stopNativeCapture(): void {
+  // Com o clipe em standby a captura é dele — não derruba (caminho antigo e standby são exclusivos).
+  if (clipStandby.isActive && !capturing) return;
+  const wasCapturing = capturing;
   capturing = false;
   if (captureFramePort) {
     captureFramePort.close();
     captureFramePort = null;
   }
   nativeCapture?.stop();
+  if (wasCapturing) clipStandby.schedule(1500);
 }
 
 ipcMain.handle("native-capture:available", () => !!nativeCapture);
@@ -1153,11 +1227,12 @@ function runCaptureLoop(monitorIndex: number, win: BrowserWindow, timeoutMs: num
 // structured clone) reintroduziria o mesmo tipo de bloqueio que travou o app na tentativa anterior
 // de captura nativa (docs/POC-NATIVE-CAPTURE.md, arquivado). Transferir um ArrayBuffer por um
 // MessagePort é só troca de dono do buffer, sem cópia de serialização.
-ipcMain.on("native-capture:start", (event, monitorIndex: number, targetFps: number) => {
+ipcMain.on("native-capture:start", async (event, monitorIndex: number, targetFps: number) => {
   if (!nativeCapture) return;
   const win = resolveWindow(event);
   if (!win) return;
 
+  await clipStandby.stop();
   stopNativeCapture();
 
   if (!nativeCapture.start(monitorIndex)) {
@@ -1194,7 +1269,7 @@ ipcMain.on("native-capture:stop", () => stopNativeCapture());
 // por frame. Essa thread nunca virou o caminho de produção de verdade (o stutter que motivou ela
 // era outro bug, já corrigido — ver docs/NATIVE_CAPTURE.md) e foi removida (Sprint 30), mas o
 // addon continua mesclado (1 `.node` só) — sem motivo pra desfazer isso agora. O loop de
-// captura+encode+envio roda mesmo é em JS (`runNativeTransportLoop` abaixo, via `setImmediate`),
+// captura+encode+envio roda mesmo é em JS (o loop da worker em transportWorker.ts),
 // só a sinalização (SDP/ICE) cruza pra JS via `ThreadSafeFunction`.
 
 interface NativeTransportStartArgs {
@@ -1218,6 +1293,14 @@ interface NativeTransportStartArgs {
 ipcMain.handle("native-transport:available", () => !!nativeCapture);
 
 let ntActive = false;
+// Worker do loop quente da transmissão (ver transportWorker.ts) e a última miniatura que ela gerou
+// pro preview do widget (`capture:preview`).
+let ntWorker: import("worker_threads").Worker | null = null;
+let ntWorkerExit: Promise<void> | null = null;
+let ntWorkerStopSync: (() => void) | null = null;
+let ntPreviewFrame: { width: number; height: number; data: Uint8Array } | null = null;
+let ntPreviewRequestedAt = 0;
+let ntPreviewOn = false;
 let ntStatsInterval: ReturnType<typeof setInterval> | null = null;
 // Sala/backend da transmissão nativa ativa — guardado só pra poder avisar o backend (DELETE) se o
 // app fechar com uma transmissão no ar. Ver app.on("before-quit") mais abaixo: caminho nativo não
@@ -1244,7 +1327,7 @@ let ntBitrateBps = 0;
 const SIMULCAST_LOW_BITRATE_BPS = 800_000;
 const SIMULCAST_LOW_FPS = 15;
 // Guardado só pra poder re-Start() a mesma fonte depois de um `accessLost` (DXGI) — ver
-// `runNativeTransportLoop`. Exatamente um dos dois é não-nulo por vez (mesma regra de
+// loop da worker (transportWorker.ts). Exatamente um dos dois é não-nulo por vez (mesma regra de
 // `NativeTransportStartArgs`). Captura de janela nunca dá `accessLost` (só `windowClosed`,
 // tratado como erro definitivo), então esse restart só se aplica quando `ntMonitorIndex` !== null.
 let ntMonitorIndex: number | null = null;
@@ -1329,6 +1412,7 @@ function startNativeAudioForSource(hwnd?: number): void {
 const clipRecorder = new ClipRecorder(
   (status) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("clip:status", status);
+clipRecorder.otherScreenPreviews = CLIP_STANDBY_AT_LAUNCH;
   },
   // Clipe salvo: o renderer toca o som de confirmação e atualiza a aba "Clipes".
   (path) => {
@@ -1337,7 +1421,23 @@ const clipRecorder = new ClipRecorder(
   () => ntHwnd,
 );
 ipcMain.handle("clip:get-status", () => clipRecorder.status());
-ipcMain.handle("clip:update-settings", (_event, patch: Partial<ClipSettings>) => clipRecorder.updateSettings(patch ?? {}));
+ipcMain.handle("clip:update-settings", async (_event, patch: Partial<ClipSettings>) => {
+  // Com o standby gravando, a worker para enquanto o encoder do clipe muda (ver clipStandby.ts).
+  await clipStandby.withWorkerPaused(async () => clipRecorder.updateSettings(patch ?? {}));
+  await clipStandby.sync();
+  return clipRecorder.status();
+});
+
+// Clipe sem transmissão (desligado por padrão) — ver clipStandby.ts.
+const clipStandby = new ClipStandby({
+  addon: () => nativeCapture as unknown as (StandbyAddon & ClipAddon) | null,
+  addonPath: NATIVE_ADDON_PATH,
+  recorder: clipRecorder,
+  captureBusy: () => ntActive || capturing,
+  onStart: () => {
+    ntHwnd = null;
+  },
+});
 // Aba "Clipes": arquivos já salvos (mais novo primeiro) com miniatura do próprio shell do Windows.
 ipcMain.handle("clip:list", () => clipRecorder.listClips());
 ipcMain.handle("clip:open", (_event, path: unknown) => {
@@ -1352,6 +1452,7 @@ ipcMain.handle("clip:delete", async (_event, path: unknown) => {
   return true;
 });
 // Editor de clipes: salva SEMPRE como arquivo novo (o original fica intacto).
+ipcMain.handle("clip:save", () => clipRecorder.saveClip());
 ipcMain.handle("clip:save-edited", async (_event, name: unknown, data: unknown) => {
   if (typeof name !== "string" || !(data instanceof Uint8Array)) return null;
   const path = await clipRecorder.saveEditedClip(name, data);
@@ -1700,9 +1801,23 @@ function capturedSourceRect(): { x: number; y: number; width: number; height: nu
 let monitorRectCache: { index: number; rect: { x: number; y: number; width: number; height: number } } | null = null;
 
 function stopNativeTransport(): void {
+  // Standby do clipe e transmissão são exclusivos — com o standby de pé não tem transmissão pra limpar.
+  if (clipStandby.isActive) return;
   destroyPingOverlay();
   monitorRectCache = null;
   if (ntActive) void sendNativeTelemetry("end");
+  // Worker do loop sai antes de destruir captura/encoders (as chamadas dela e as de baixo são
+  // serializadas no addon — a que estiver em andamento termina, a próxima já vê tudo desligado).
+  if (ntWorker) {
+    // Espera a volta em andamento terminar ANTES de destruir captura/encoders logo abaixo.
+    ntWorkerStopSync?.();
+    ntWorkerStopSync = null;
+    // terminate() espera a chamada nativa em andamento terminar — o quit aguarda essa promise
+    // (ver before-quit), senão o processo desmonta o addon com a worker dentro dele (crash ao fechar).
+    ntWorkerExit = ntWorker.terminate().then(() => undefined, () => undefined);
+    ntWorker = null;
+  }
+  ntPreviewFrame = null;
   for (const timer of ntNoDataTimers.values()) clearTimeout(timer);
   ntNoDataTimers.clear();
   if (ntEncoderRecoveryTimer) clearTimeout(ntEncoderRecoveryTimer);
@@ -1732,6 +1847,8 @@ function stopNativeTransport(): void {
   nativeCapture?.stop();
   ntRoomId = null;
   ntBackendUrl = null;
+  // Transmissão acabou — o clipe sem transmissão (se ligado) volta a gravar.
+  clipStandby.schedule(1500);
 }
 
 // WS pode ainda não estar "open" na hora — enfileira via `once("open", ...)` nesse caso raro em
@@ -1765,6 +1882,7 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
   const win = resolveWindow(event);
   if (!win) return false;
 
+  await clipStandby.beforeTransportStart();
   stopNativeTransport();
   stopNativeCapture(); // caminho antigo (raw frame → LiveKit) e o nativo não rodam ao mesmo tempo — os dois disputam o mesmo CaptureCore singleton.
 
@@ -2348,10 +2466,9 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
   // ffprobe/ffplay fora do WebCodecs. Só com `OCS_DUMP_BITSTREAM=1` — antes gravava SEMPRE, em
   // produção também: escrita em disco a cada frame no mesmo loop da captura (+ arquivo crescendo
   // sem limite no %TEMP%, ~8MB/s a 60fps alta), sem ninguém nunca ler.
-  let dumpStream: WriteStream | null = null;
+  let dumpPath: string | null = null;
   if (process.env.OCS_DUMP_BITSTREAM === "1") {
-    const dumpPath = join(app.getPath("temp"), "native-transport-debug.h264");
-    dumpStream = createWriteStream(dumpPath);
+    dumpPath = join(app.getPath("temp"), "native-transport-debug.h264");
     console.log(`[native-transport] gravando bitstream de debug em: ${dumpPath}`);
   }
 
@@ -2366,13 +2483,6 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
   // mensagem do espectador sem precisar de uma GPU quebrada. `=nvenc` trava só o NVENC (encoder
   // alternativo funciona) — valida a escada de recuperação (`stepEncoderRecovery`).
   const testNoVideoMode = process.env.OCS_TEST_NO_VIDEO;
-  // `=mft` trava só o MFT de hardware (junto com `OCS_FORCE_MF=1`, simula a AMD) — a escada tem que chegar na CPU.
-  const isTestNoVideo = () =>
-    testNoVideoMode === "1" ||
-    (testNoVideoMode === "nvenc" && !nativeCapture?.isUsingSoftwareEncoder()) ||
-    (testNoVideoMode === "mft" && (nativeCapture?.isUsingHardwareMft() ?? false));
-  let testDeviceLostAt: number | null = testDeviceLostS > 0 ? Date.now() + testDeviceLostS * 1000 : null;
-
   function recoverFromDeviceLost(attempt: number): void {
     if (!ntActive || !nativeCapture) return;
     const ok =
@@ -2405,50 +2515,70 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
     console.log(`[native-transport] device recuperado após TDR (tentativa ${attempt}) — transmissão continua.`);
     activeWin.webContents.send("native-transport:capture-warning", null);
     lastFrameAt = Date.now();
-    setImmediate(runNativeTransportLoop);
+    ntWorker?.postMessage("resume");
   }
 
-  function runNativeTransportLoop(): void {
-    if (!ntActive || !nativeCapture) {
-      dumpStream?.end();
+  // Loop quente numa worker_thread (ver transportWorker.ts) — aqui só o controle.
+  const handle = startTransportWorker({
+    addonPath: NATIVE_ADDON_PATH,
+    timeoutMs,
+    startUs,
+    monitorIndex: ntHwnd === null ? ntMonitorIndex : null,
+    testNoVideoMode: testNoVideoMode ?? null,
+    testDeviceLostAtMs: testDeviceLostS > 0 ? Date.now() + testDeviceLostS * 1000 : null,
+    dumpPath,
+    previewIntervalMs: PREVIEW_INTERVAL_MS,
+    previewMaxWidth: PREVIEW_MAX_WIDTH,
+  });
+  const worker = handle.worker;
+  ntWorker = worker;
+  ntWorkerStopSync = handle.stopSync;
+  worker.on("error", (err) => {
+    console.error("[native-transport] worker do loop falhou:", err);
+    if (worker !== ntWorker || !ntActive) return;
+    void sendNativeTelemetry("worker_error");
+    activeWin.webContents.send("native-transport:error", "O loop de captura parou inesperadamente. Inicie a transmissão de novo.");
+    activeWin.webContents.send("native-transport:ended");
+    stopNativeTransport();
+  });
+  worker.on("message", (msg: TransportWorkerMsg) => {
+    if (worker !== ntWorker || !ntActive || !nativeCapture) return;
+    if (msg.type === "clip") {
+      clipRecorder.onEncodedPackets(msg.packets.map((p) => Buffer.from(p.buffer, p.byteOffset, p.byteLength)), msg.ptsUs);
       return;
     }
-
-    let frame = nativeCapture.acquireFrameGpuOnly(timeoutMs);
-    // Teste da recuperação de TDR sem TDR de verdade: `OCS_TEST_DEVICE_LOST_S=N` finge 1
-    // device-lost N segundos depois de começar (o reset em si é real — device novo de fato).
-    if (testDeviceLostAt !== null && Date.now() >= testDeviceLostAt) {
-      testDeviceLostAt = null;
-      frame = { deviceLost: true };
-    }
-    if (frame?.deviceLost) {
-      // Device D3D11 morreu (TDR do driver — comum sob contenção pesada de GPU, jogo 3D +
-      // captura+NVENC disputando). Nada mais pode tocar no device morto (caminho provável do
-      // crash sem log medido jogando Rocket League). Tarefa D2: recria device → captura →
-      // encoders sem fechar as sessões dos espectadores (só o vídeo congela uns segundos).
-      console.error("[native-transport] device D3D11 perdido (TDR) — recriando captura e encoders.");
-      ntTelemetry.counters.deviceLost++;
-      activeWin.webContents.send("native-transport:capture-warning", "A GPU reiniciou (sobrecarga) — reconectando a captura...");
-      recoverFromDeviceLost(1);
+    if (msg.type === "preview") {
+      ntPreviewFrame = { width: msg.width, height: msg.height, data: msg.data };
       return;
     }
-    if (frame?.windowClosed) {
-      // Janela fechada pelo usuário (ou processo dono morreu) — diferente do accessLost do DXGI,
-      // não tem "recuperar sozinho" possível (a janela escolhida não existe mais).
-      console.log("[native-transport] janela capturada foi fechada — encerrando a transmissão nativa.");
-      activeWin.webContents.send("native-transport:error", "A janela compartilhada foi fechada. A transmissão precisou parar.");
-      activeWin.webContents.send("native-transport:ended");
-      stopNativeTransport();
-      return;
-    }
-    if (frame?.resized) {
-      // Janela (WGC) redimensionou — bug real reportado pelo usuário: sem reiniciar o(s)
-      // encoder(es), o NVENC continuava recebendo textura do tamanho ANTIGO (CopyResource entre
-      // tamanhos diferentes) e a transmissão travava num frame congelado. NVENC não aceita mudar
-      // resolução numa sessão já ativa — só dá pra destruir e criar de novo. As sessões
-      // `TransportCore` já conectadas continuam (não dependem do encoder, só recebem bytes) — o
-      // primeiro frame do encoder novo já sai como keyframe sozinho (sessão nova do zero).
-      console.log(`[native-transport] janela redimensionou pra ${frame.width}×${frame.height} — reiniciando encoder(es).`);
+    if (msg.type === "event") {
+      if (msg.event === "deviceLost") {
+        // Device D3D11 morreu (TDR do driver — comum sob contenção pesada de GPU, jogo 3D +
+        // captura+NVENC disputando). Nada mais pode tocar no device morto (a worker já pausou).
+        // Tarefa D2: recria device → captura → encoders sem fechar as sessões dos espectadores
+        // (só o vídeo congela uns segundos).
+        console.error("[native-transport] device D3D11 perdido (TDR) — recriando captura e encoders.");
+        ntTelemetry.counters.deviceLost++;
+        activeWin.webContents.send("native-transport:capture-warning", "A GPU reiniciou (sobrecarga) — reconectando a captura...");
+        recoverFromDeviceLost(1);
+      } else if (msg.event === "windowClosed") {
+        // Janela fechada pelo usuário (ou processo dono morreu) — diferente do accessLost do DXGI,
+        // não tem "recuperar sozinho" possível (a janela escolhida não existe mais).
+        console.log("[native-transport] janela capturada foi fechada — encerrando a transmissão nativa.");
+        activeWin.webContents.send("native-transport:error", "A janela compartilhada foi fechada. A transmissão precisou parar.");
+        activeWin.webContents.send("native-transport:ended");
+        stopNativeTransport();
+      } else if (msg.event === "accessLostFatal") {
+        activeWin.webContents.send("native-transport:ended");
+        stopNativeTransport();
+      } else if (msg.event === "resized") {
+        // Janela (WGC) redimensionou — bug real reportado pelo usuário: sem reiniciar o(s)
+        // encoder(es), o NVENC continuava recebendo textura do tamanho ANTIGO (CopyResource entre
+        // tamanhos diferentes) e a transmissão travava num frame congelado. NVENC não aceita mudar
+        // resolução numa sessão já ativa — só dá pra destruir e criar de novo. As sessões
+        // `TransportCore` já conectadas continuam (não dependem do encoder, só recebem bytes) — o
+        // primeiro frame do encoder novo já sai como keyframe sozinho (sessão nova do zero).
+      console.log(`[native-transport] janela redimensionou pra ${msg.width}×${msg.height} — reiniciando encoder(es).`);
       nativeCapture.destroyEncoder();
       nativeCapture.destroyEncoderLow();
       if (!nativeCapture.initEncoder(targetFps, bitrateBps, ntActiveCodec)) {
@@ -2463,134 +2593,79 @@ ipcMain.handle("native-transport:start", async (event, args: NativeTransportStar
         console.warn("[native-transport] falha ao reiniciar encoder do tier 'low' após resize — simulcast fica só com 'high'.");
       }
       restartCompatEncoders();
-    }
-    // Instante da captura (logo depois do acquire, antes do encode) no relógio QPC — mesmo relógio
-    // dos `ptsUs` de áudio. Encoder sem atraso de saída (EncoderCore.cpp), então o pacote que sai
-    // nessa volta É o frame capturado agora.
-    const timestampUs = Math.max(0, Math.round(nativeCapture.nowUs() - startUs));
-
-    if (frame?.accessLost) {
-      // Só o backend de monitor (DXGI) dá accessLost — o de janela (WGC) nunca. `ntMonitorIndex`
-      // sempre não-nulo aqui.
-      nativeCapture.stop();
-      if (!startNativeCaptureSource(ntMonitorIndex ?? undefined, undefined)) {
-        activeWin.webContents.send("native-transport:ended");
-        stopNativeTransport();
-        return;
+        clipRecorder.onEncodersRestarted();
+        worker.postMessage("resume");
       }
-    } else if (frame && isTestNoVideo()) {
-      dbgAcquired++;
-      ntTelemetry.counters.framesAcquired++;
-      lastFrameAt = Date.now();
-    } else if (frame) {
-      dbgAcquired++;
-      ntTelemetry.counters.framesAcquired++;
-      lastFrameAt = Date.now();
+      return;
+    }
+    // Estatísticas 1x/s da worker.
+    const c = ntTelemetry.counters;
+    c.framesAcquired += msg.acquired;
+    c.acquireTimeouts += msg.timeouts;
+    c.encodedPackets += msg.encodedPackets;
+    c.emptyEncodeCalls += msg.emptyEncodeCalls;
+    c.bytesEncoded += msg.bytes;
+    c.sendOk += msg.sendOk + msg.sendOkOther;
+    c.sendFail += msg.sendFail;
+    dbgAcquired = msg.acquired;
+    dbgTimeouts = msg.timeouts;
+    dbgEncodedPackets = msg.encodedPackets;
+    dbgEncodedEmptyCalls = msg.emptyEncodeCalls;
+    dbgSendOk = msg.sendOk;
+    dbgSendFail = msg.sendFail;
+    dbgBytes = msg.bytes;
+    if (msg.acquired > 0) {
+      lastFrameAt = msg.lastFrameAt;
       if (fullscreenWarningShown) {
         fullscreenWarningShown = false;
         activeWin.webContents.send("native-transport:capture-warning", null);
       }
-      // Simulcast (Sprint 27) — codifica os DOIS tiers a partir do MESMO frame capturado, cada
-      // encoder pacia sozinho pro seu próprio fps (o "low" naturalmente descarta a maioria das
-      // chamadas, já que foi inicializado com SIMULCAST_LOW_FPS bem menor que targetFps).
-      const packetsHigh = nativeCapture.encodeCurrentFrame();
-      const packetsLow = nativeCapture.encodeCurrentFrameLow();
-      if (packetsHigh.length === 0) {
-        dbgEncodedEmptyCalls++;
-        ntTelemetry.counters.emptyEncodeCalls++;
-      }
-      for (const packet of packetsHigh) {
-        dbgEncodedPackets++;
-        dbgBytes += packet.length;
-        ntTelemetry.counters.encodedPackets++;
-        ntTelemetry.counters.bytesEncoded += packet.length;
-        dumpStream?.write(packet);
-        const ok = nativeCapture.transportSendVideoFrame("high", packet, timestampUs);
-        if (ok) {
-          dbgSendOk++;
-          ntTelemetry.counters.sendOk++;
-          if (ntViewerWarningShown) {
-            ntViewerWarningShown = false;
-            activeWin.webContents.send("native-transport:viewer-warning", null);
-          }
-        } else {
-          dbgSendFail++;
-          ntTelemetry.counters.sendFail++;
-        }
-      }
-      for (const packet of packetsLow) {
-        if (nativeCapture.transportSendVideoFrame("low", packet, timestampUs)) ntTelemetry.counters.sendOk++;
-      }
-      // D1: streams H.264 paralelos, só enquanto tiver espectador neles (encoder lazy).
-      if (ntViewerCompat.size > 0) {
-        for (const tier of ["high-h264", "low-h264"] as const) {
-          for (const packet of nativeCapture.encodeCurrentFrameTier(tier)) {
-            if (nativeCapture.transportSendVideoFrame(tier, packet, timestampUs)) ntTelemetry.counters.sendOk++;
-          }
-        }
-      }
-      // Clipe (experimental) — encoder próprio, depois da transmissão pra não atrasar o envio.
-      clipRecorder.onFrameCaptured();
-    } else if (!isTestNoVideo()) {
-      dbgTimeouts++;
-      ntTelemetry.counters.acquireTimeouts++;
-      // Tela parada: keyframe pendente (espectador acabou de entrar, trocou de tier, pediu 'K')
-      // sairia só quando algo mudasse — espectador ficava com tela preta (teste A6).
-      const pendingTiers: NativeStreamKey[] = ntViewerCompat.size > 0 ? ["high", "low", "high-h264", "low-h264"] : ["high", "low"];
-      for (const tier of pendingTiers) {
-        for (const packet of nativeCapture.encodePendingKeyframe(tier)) {
-          if (nativeCapture.transportSendVideoFrame(tier, packet, timestampUs)) ntTelemetry.counters.sendOk++;
-        }
-      }
-      clipRecorder.onIdle();
     }
-
+    if (msg.sendOk > 0 && ntViewerWarningShown) {
+      ntViewerWarningShown = false;
+      activeWin.webContents.send("native-transport:viewer-warning", null);
+    }
     const now = Date.now();
-    if (now - dbgLastLog >= 1000) {
-      if (!fullscreenWarningShown && now - lastFrameAt > FULLSCREEN_STALL_MS && nativeCapture.isExclusiveFullscreenActive()) {
-        fullscreenWarningShown = true;
-        activeWin.webContents.send(
-          "native-transport:capture-warning",
-          "Um app está em tela cheia exclusiva e não pode ser capturado. Coloque o jogo em \"janela sem bordas\" (tela cheia em janela).",
-        );
-      }
-      // AIMD: decréscimo multiplicativo rápido sob congestionamento, recuperação aditiva lenta —
-      // mesmo espírito de TCP/qualquer congestion control clássico. Cada tier roda o SEU (Sprint
-      // 27/simulcast) — `tickAimd` lê os sinais do tier certo por dentro.
-      const viewerStats = nativeCapture.transportGetViewerStats();
-      const demoted = demoteCongestedHighViewers(viewerStats, (ntAimdHigh.currentBitrateBps / 8 / Math.max(1, targetFps)) * 3);
-      // Recém-rebaixados não contam no AIMD de nenhum tier nessa volta (os sinais deles ainda são
-      // do "high"; o "low" passa a medi-los a partir da próxima).
-      const activeStats = viewerStats.filter((v) => !demoted.has(v.viewerId));
-      promoteRecoveredViewers(activeStats);
-      const dbgDroppedHigh = tickAimd(ntAimdHigh, "high", bitrateBps, targetFps, activeStats);
-      tickAimd(ntAimdLow, "low", SIMULCAST_LOW_BITRATE_BPS, SIMULCAST_LOW_FPS, activeStats);
-      if (nativeCapture.hasEncoderTier("high-h264")) {
-        tickAimd(ntAimdCompatHigh, "high-h264", bitrateBps, targetFps, activeStats);
-        tickAimd(ntAimdCompatLow, "low-h264", SIMULCAST_LOW_BITRATE_BPS, SIMULCAST_LOW_FPS, activeStats);
-      }
-
-      // `audioRms`/`audioSources` só existem com áudio nativo ativo — diagnóstico pra confirmar AO
-      // VIVO quais apps o mixer tá capturando e se tem som passando (ver AudioCaptureCore.h).
-      // `audioLag`/`audioLate` = folga do mixer (se `audioLate` > 0, `kMixLatency` tá curto).
-      if (ntHwnd !== null) tickAppGpuBoost(dbgAcquired);
-      let audioInfo = ntHwnd !== null ? `appGpuBoost=${ntAppBoost} ` : "";
-      audioInfo += "audio=off";
-      if (ntAudioActive) {
-        const mix = nativeCapture.getAudioMixStats();
-        audioInfo = (ntHwnd !== null ? `appGpuBoost=${ntAppBoost} ` : "") + `audioRms=${nativeCapture.getAudioRms().toFixed(5)} audioSources=[${nativeCapture.getAudioSources().join(",")}] audioLag=${mix.maxArrivalLagMs.toFixed(1)}ms audioLate=${mix.lateSamples}`;
-      }
-      console.log(
-        `[native-transport] acquired=${dbgAcquired} timeouts=${dbgTimeouts} encodedPackets=${dbgEncodedPackets} emptyEncodeCalls=${dbgEncodedEmptyCalls} sendOk=${dbgSendOk} sendFail=${dbgSendFail} bytes=${dbgBytes} viewersConnected=${nativeCapture.transportConnectedCount()} bitrateHighBps=${ntAimdHigh.currentBitrateBps} bitrateLowBps=${ntAimdLow.currentBitrateBps} droppedHigh=${dbgDroppedHigh} ${audioInfo} ${clipRecorder.takeLogLine()}`,
+    if (!fullscreenWarningShown && now - lastFrameAt > FULLSCREEN_STALL_MS && nativeCapture.isExclusiveFullscreenActive()) {
+      fullscreenWarningShown = true;
+      activeWin.webContents.send(
+        "native-transport:capture-warning",
+        "Um app está em tela cheia exclusiva e não pode ser capturado. Coloque o jogo em \"janela sem bordas\" (tela cheia em janela).",
       );
-      dbgAcquired = dbgTimeouts = dbgEncodedPackets = dbgEncodedEmptyCalls = dbgSendOk = dbgSendFail = dbgBytes = 0;
-      dbgLastLog = now;
-
+    }
+    // AIMD: decréscimo multiplicativo rápido sob congestionamento, recuperação aditiva lenta —
+    // mesmo espírito de TCP/qualquer congestion control clássico. Cada tier roda o SEU (Sprint
+    // 27/simulcast) — `tickAimd` lê os sinais do tier certo por dentro.
+    const viewerStats = nativeCapture.transportGetViewerStats();
+    const demoted = demoteCongestedHighViewers(viewerStats, (ntAimdHigh.currentBitrateBps / 8 / Math.max(1, targetFps)) * 3);
+    // Recém-rebaixados não contam no AIMD de nenhum tier nessa volta (os sinais deles ainda são
+    // do "high"; o "low" passa a medi-los a partir da próxima).
+    const activeStats = viewerStats.filter((v) => !demoted.has(v.viewerId));
+    promoteRecoveredViewers(activeStats);
+    const dbgDroppedHigh = tickAimd(ntAimdHigh, "high", bitrateBps, targetFps, activeStats);
+    tickAimd(ntAimdLow, "low", SIMULCAST_LOW_BITRATE_BPS, SIMULCAST_LOW_FPS, activeStats);
+    if (nativeCapture.hasEncoderTier("high-h264")) {
+      tickAimd(ntAimdCompatHigh, "high-h264", bitrateBps, targetFps, activeStats);
+      tickAimd(ntAimdCompatLow, "low-h264", SIMULCAST_LOW_BITRATE_BPS, SIMULCAST_LOW_FPS, activeStats);
     }
 
-    setImmediate(runNativeTransportLoop);
-  }
-  setImmediate(runNativeTransportLoop);
+    // `audioRms`/`audioSources` só existem com áudio nativo ativo — diagnóstico pra confirmar AO
+    // VIVO quais apps o mixer tá capturando e se tem som passando (ver AudioCaptureCore.h).
+    // `audioLag`/`audioLate` = folga do mixer (se `audioLate` > 0, `kMixLatency` tá curto).
+    if (ntHwnd !== null) tickAppGpuBoost(dbgAcquired);
+    let audioInfo = ntHwnd !== null ? `appGpuBoost=${ntAppBoost} ` : "";
+    audioInfo += "audio=off";
+    if (ntAudioActive) {
+      const mix = nativeCapture.getAudioMixStats();
+      audioInfo = (ntHwnd !== null ? `appGpuBoost=${ntAppBoost} ` : "") + `audioRms=${nativeCapture.getAudioRms().toFixed(5)} audioSources=[${nativeCapture.getAudioSources().join(",")}] audioLag=${mix.maxArrivalLagMs.toFixed(1)}ms audioLate=${mix.lateSamples}`;
+    }
+    console.log(
+      `[native-transport] acquired=${dbgAcquired} timeouts=${dbgTimeouts} encodedPackets=${dbgEncodedPackets} emptyEncodeCalls=${dbgEncodedEmptyCalls} sendOk=${dbgSendOk} sendFail=${dbgSendFail} bytes=${dbgBytes} viewersConnected=${nativeCapture.transportConnectedCount()} bitrateHighBps=${ntAimdHigh.currentBitrateBps} bitrateLowBps=${ntAimdLow.currentBitrateBps} droppedHigh=${dbgDroppedHigh} ${audioInfo} ${clipRecorder.takeLogLine()}`,
+    );
+    dbgAcquired = dbgTimeouts = dbgEncodedPackets = dbgEncodedEmptyCalls = dbgSendOk = dbgSendFail = dbgBytes = 0;
+    dbgLastLog = now;
+  });
+
 
   return true;
 });

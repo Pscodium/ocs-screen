@@ -45,6 +45,9 @@ export interface ClipSettings {
   // Áudio dos apps (sistema inteiro, Discord incluso).
   includeSystemAudio: boolean;
   quality: ClipQuality;
+  // Grava o buffer com o app aberto, mesmo sem transmissão (captura o monitor principal). Pesa na
+  // GPU (captura + NVENC o tempo todo) — desligado por padrão.
+  recordWithoutStream: boolean;
 }
 
 export const DEFAULT_CLIP_SETTINGS: ClipSettings = {
@@ -55,6 +58,7 @@ export const DEFAULT_CLIP_SETTINGS: ClipSettings = {
   micNoiseSuppression: true,
   includeSystemAudio: true,
   quality: "high",
+  recordWithoutStream: false,
 };
 
 export interface ClipStatus {
@@ -69,6 +73,9 @@ export interface ClipStatus {
   shortcutRegistered: boolean;
   audioSources: string[];
   lastError: string | null;
+  // Preview ao vivo do Chromium nas OUTRAS telas pode rodar junto do clipe sem transmissão — só com
+  // a captura de tela via WGC do Chromium, ligada no início do app (ver main/index.ts).
+  otherScreenPreviews: boolean;
 }
 
 // Origem do evento "clip:saved": atalho durante a transmissão ou editor (corte/duplicar).

@@ -8,6 +8,7 @@ import { ClipSettings } from "../components/ClipSettings";
 import { ClipsBrowser } from "../components/ClipsBrowser";
 import { AccessOptions, type AccessSettings, defaultAccessSettings } from "../components/AccessOptions";
 import type { useBroadcast } from "../hooks/useBroadcast";
+import { setPerformanceMode, usePerformanceMode } from "../hooks/usePerformanceMode";
 import type { useActiveRooms } from "../hooks/useActiveRooms";
 import type { CaptureSource } from "../../../preload/index";
 import type { RoomAccess } from "../services/backend";
@@ -29,6 +30,8 @@ interface HomePageProps {
   // Algo por cima da tela (modal de atualização) — pausa as miniaturas ao vivo, que o DWM
   // desenharia por cima do modal.
   suspended: boolean;
+  // Clipes do atalho ainda não vistos (tag "Novo" na aba Clipes).
+  newClips: string[];
 }
 
 // Resumo do perfil escolhido — teto de bitrate pela mesma fórmula do publish (getMaxBitrate), mesmo
@@ -114,6 +117,7 @@ interface ProfileSettingsProps {
 
 function ProfileSettings({ nickname, onNicknameChange, announceName, onAnnounceNameChange, open }: ProfileSettingsProps) {
   const [discordStatus, setDiscordStatus] = useState<"idle" | "loading" | "missing">("idle");
+  const performanceMode = usePerformanceMode();
 
   const fillFromDiscord = useCallback(
     async (silent: boolean) => {
@@ -177,6 +181,16 @@ function ProfileSettings({ nickname, onNicknameChange, announceName, onAnnounceN
           <span className="toggle-slider" />
         </span>
       </label>
+      <label className="toggle-row">
+        <span className="toggle-row-label">
+          Modo leve
+          <span className="toggle-row-hint">Sem preview ao vivo das telas no seletor — mostra só uma print. Usa menos CPU.</span>
+        </span>
+        <span className="toggle-switch">
+          <input type="checkbox" checked={performanceMode} onChange={(e) => setPerformanceMode(e.target.checked)} />
+          <span className="toggle-slider" />
+        </span>
+      </label>
     </>
   );
 }
@@ -220,7 +234,7 @@ function userNameToSlug(name: string): string {
     .slice(0, 32);
 }
 
-export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: HomePageProps) {
+export function HomePage({ broadcast, rooms, tab, onTabChange, suspended, newClips }: HomePageProps) {
   const [settings, setSettings] = useState(defaultStreamSettings);
   const [slug, setSlug] = useState("");
   const [useUserName, setUseUserName] = useState(readUserNamePref);
@@ -470,7 +484,7 @@ export function HomePage({ broadcast, rooms, tab, onTabChange, suspended }: Home
         <RoomsBrowser rooms={rooms.rooms} error={rooms.error} onStartSharing={() => onTabChange("share")} />
       </section>
 
-      <section className="home-view-clips">{tab === "clips" && <ClipsBrowser />}</section>
+      <section className="home-view-clips">{tab === "clips" && <ClipsBrowser newClips={newClips} />}</section>
     </div>
   );
 }

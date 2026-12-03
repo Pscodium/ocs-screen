@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { CaptureSource } from "../../../preload/index";
 import { isNativeCaptureAvailable } from "../services/nativeCapture";
+import { usePerformanceMode } from "../hooks/usePerformanceMode";
 import { AudioAppsSettings } from "./AudioAppsSettings";
 import { AppWindowIcon, MonitorIcon } from "./Icons";
 
@@ -9,9 +10,10 @@ type Scope = "all" | Tab;
 
 // Checagem barata de janelas abertas (EnumWindows no main) — só relista janelas quando ela muda.
 const POLL_WINDOWS_MS = 1500;
-// Miniaturas de tela (fora do ar): refeitas de tempos em tempos só com a aba "Telas" visível. As de
-// janela já são ao vivo pelo DWM (`useLiveThumbnails`), não precisam de relistagem periódica.
-const SCREEN_REFRESH_MS = 4000;
+// Miniaturas de tela NÃO são refeitas periodicamente: `getSources` tira print de todos os monitores
+// no main (medido 2026-12-03: era o pico de CPU do app parado, a cada 4s). A print é refeita só quando
+// os monitores mudam (assinatura barata, `capture:display-signature`) ou quando o seletor volta a ficar
+// visível — o tempo real fica com o preview ao vivo (fora do modo leve).
 
 // Captura nativa: telas ganham o índice de monitor equivalente (DXGI — ordem de enumeração do
 // Electron/Chromium e do EnumOutputs é a mesma que o Windows expõe; testado com 1 monitor,
@@ -50,8 +52,8 @@ function mergeSources(prev: CaptureSource[] | null, fresh: CaptureSource[], scop
 // Lista de telas/janelas do seletor. `getSources` trava a thread main enquanto tira as miniaturas
 // (numa transmissão no ar isso é engasgo no vídeo), então nada aqui relista à toa:
 // - janelas: só quando a lista barata de janelas de topo muda;
-// - telas: só fora do ar, com a aba "Telas" visível, a cada SCREEN_REFRESH_MS (ao vivo, relistar
-//   telas pausa a captura nativa de monitor — ver main `capture:list-sources`);
+// - telas: só fora do ar, quando os monitores mudam ou o seletor volta a ficar visível (ao vivo,
+//   relistar telas pausa a captura nativa de monitor — ver main `capture:list-sources`);
 // - nada com `active` falso (outra aba do app, modal por cima) ou com a janela escondida/minimizada.
 function useCaptureSources(
   active: boolean,
@@ -72,7 +74,9 @@ function useCaptureSources(
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let knownWindows: string | null = null;
-    let lastScreens = Date.now();
+    let knownDisplays: string | null = null;
+    // Print das telas desatualizada (seletor voltou a ficar visível) — refaz na aba "Telas".
+    let screensStale = false;
     let busy = false;
 
     const load = async (scope: Scope) => {
@@ -84,7 +88,7 @@ function useCaptureSources(
       if (cancelled) return;
       const fresh = tagSources(list, nativeAvailable);
       setSources((prev) => mergeSources(prev, fresh, scope));
-      if (scope !== "window") lastScreens = Date.now();
+      if (scope !== "window") screensStale = false;
       return fresh;
     };
 
@@ -99,7 +103,12 @@ function useCaptureSources(
           if (cancelled) return;
           if (knownWindows !== null && windows !== knownWindows) await load("window");
           knownWindows = windows;
-          if (!live && !screensLiveRef.current && tabRef.current === "screen" && Date.now() - lastScreens >= SCREEN_REFRESH_MS) await load("screen");
+          const displays = await window.screenshare.capture.displaySignature();
+          if (cancelled) return;
+          const displaysChanged = knownDisplays !== null && displays !== knownDisplays;
+          knownDisplays = displays;
+          if (displaysChanged) screensStale = true;
+          if (!live && screensStale && (displaysChanged || (!screensLiveRef.current && tabRef.current === "screen"))) await load("screen");
         }
       } catch {
         // Falha pontual de relistagem — mantém o que já está na tela e tenta no próximo ciclo.
@@ -110,7 +119,7 @@ function useCaptureSources(
     };
     wakeRef.current = () => {
       // Volta a ficar visível/ativo: força miniatura de tela nova no próximo ciclo, que roda já.
-      lastScreens = 0;
+      screensStale = true;
       tick();
     };
 
@@ -174,10 +183,18 @@ export function SourceBrowser({ active, live = false, pendingId, onPick, footer 
   const { sources, error } = useCaptureSources(active, live, tab, onFirstLoad, screensLiveRef);
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  useLiveThumbnails(bodyRef, active && tab === "window" && pendingId === null, sources);
+  // Modo leve (Configuração): nada ao vivo — telas e janelas ficam na print (refeita quando a lista
+  // de origens muda ou o seletor volta a ficar visível).
+  const performanceMode = usePerformanceMode();
+  useLiveThumbnails(bodyRef, active && tab === "window" && pendingId === null && !performanceMode, sources);
   // Ao vivo (troca de fonte) não: um 2º capturer do mesmo monitor disputa a duplicação DXGI com a
   // captura nativa em uso.
-  const screenStreams = useLiveScreenPreviews(active && !live && tab === "screen" && pendingId === null, sources);
+  // Clipe sem transmissão ligado: a captura do monitor principal é dele — um 2º capturer do mesmo
+  // monitor (preview do Chromium) impediria o clipe de começar. Esse tile mostra a miniatura que o
+  // próprio clipe gera (StandbyScreenPreview); os outros monitores seguem com o preview normal.
+  const { monitor: standbyMonitor, otherScreenPreviews } = useClipStandbyMonitor();
+  const screenPreviewsOn = active && !live && tab === "screen" && pendingId === null && !performanceMode;
+  const screenStreams = useLiveScreenPreviews(screenPreviewsOn && otherScreenPreviews, sources, standbyMonitor);
   screensLiveRef.current = screenStreams.size > 0;
 
   const filtered = useMemo(() => sources?.filter((s) => s.type === tab) ?? [], [sources, tab]);
@@ -247,6 +264,7 @@ export function SourceBrowser({ active, live = false, pendingId, onPick, footer 
                 disabled={pendingId !== null}
                 onPick={handlePick}
                 liveStream={screenStreams.get(source.id)}
+                standbyPreview={screenPreviewsOn && source.type === "screen" && source.nativeMonitorIndex === standbyMonitor}
               />
             ))}
           </div>
@@ -263,12 +281,14 @@ const SourceTile = memo(function SourceTile({
   disabled,
   onPick,
   liveStream,
+  standbyPreview = false,
 }: {
   source: CaptureSource;
   pending: boolean;
   disabled: boolean;
   onPick: (source: CaptureSource) => void;
   liveStream?: MediaStream;
+  standbyPreview?: boolean;
 }) {
   // Defesa extra além do filtro no main process (`capture:list-sources`, thumbnail.isEmpty()):
   // se uma miniatura ainda assim vier corrompida/vazia, o navegador desenharia o ícone de imagem
@@ -303,6 +323,7 @@ const SourceTile = memo(function SourceTile({
           />
         )}
         {liveStream && <LiveScreenVideo stream={liveStream} />}
+        {standbyPreview && <StandbyScreenPreview />}
         {pending && (
           <div className="source-thumb-spinner">
             <span className="spinner" />
@@ -382,7 +403,68 @@ export function SourcePicker({ onSelect, onCancel }: SourcePickerProps) {
 const SCREEN_PREVIEW_MAX_WIDTH = 480;
 const SCREEN_PREVIEW_FPS = 15;
 
-function useLiveScreenPreviews(enabled: boolean, sources: CaptureSource[] | null): Map<string, MediaStream> {
+// Índice (DXGI) do monitor que o clipe sem transmissão grava — o principal, na origem (0,0), igual
+// ao main (clipStandby.ts) — e se o preview ao vivo das outras telas pode rodar junto.
+// monitor null = clipe sem transmissão desligado.
+function useClipStandbyMonitor(): { monitor: number | null; otherScreenPreviews: boolean } {
+  const [wanted, setWanted] = useState(false);
+  const [coexist, setCoexist] = useState(true);
+  const [primary, setPrimary] = useState<number | null>(null);
+  useEffect(() => {
+    const apply = (st: { settings: { enabled: boolean; recordWithoutStream: boolean }; otherScreenPreviews: boolean }) => {
+      setWanted(st.settings.enabled && st.settings.recordWithoutStream);
+      setCoexist(st.otherScreenPreviews);
+    };
+    window.screenshare.clip.getStatus().then(apply).catch(() => {});
+    window.screenshare.nativeCapture
+      .listMonitors()
+      .then((monitors) => setPrimary(monitors.find((m) => m.x === 0 && m.y === 0)?.index ?? 0))
+      .catch(() => setPrimary(0));
+    return window.screenshare.clip.onStatus(apply);
+  }, []);
+  return { monitor: wanted ? primary ?? 0 : null, otherScreenPreviews: !wanted || coexist };
+}
+
+// Miniatura ao vivo vinda do clipe sem transmissão (~15 quadros/s, reduzida na GPU pela worker do
+// clipe) — por cima da estática, igual ao LiveScreenVideo.
+const STANDBY_PREVIEW_INTERVAL_MS = 66;
+function StandbyScreenPreview() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (!document.hidden) {
+        try {
+          const frame = await window.screenshare.clip.standbyPreview();
+          const canvas = canvasRef.current;
+          if (cancelled) return;
+          if (frame && canvas) {
+            if (canvas.width !== frame.width || canvas.height !== frame.height) {
+              canvas.width = frame.width;
+              canvas.height = frame.height;
+            }
+            const pixels = new Uint8ClampedArray(frame.data.buffer as ArrayBuffer, frame.data.byteOffset, frame.data.byteLength);
+            canvas.getContext("2d")?.putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
+            setReady(true);
+          }
+        } catch {
+          // Clipe reiniciando — tenta no próximo quadro.
+        }
+      }
+      if (!cancelled) timer = setTimeout(tick, STANDBY_PREVIEW_INTERVAL_MS);
+    };
+    tick();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+  return <canvas ref={canvasRef} className="source-thumb-img source-thumb-live" style={ready ? undefined : { visibility: "hidden" }} />;
+}
+
+function useLiveScreenPreviews(enabled: boolean, sources: CaptureSource[] | null, skipMonitor: number | null = null): Map<string, MediaStream> {
   const [streams, setStreams] = useState<Map<string, MediaStream>>(() => new Map());
   const [hidden, setHidden] = useState(() => document.hidden);
   useEffect(() => {
@@ -392,8 +474,12 @@ function useLiveScreenPreviews(enabled: boolean, sources: CaptureSource[] | null
   }, []);
 
   const screenIds = useMemo(
-    () => (sources ?? []).filter((s) => s.type === "screen").map((s) => s.id).join("|"),
-    [sources],
+    () =>
+      (sources ?? [])
+        .filter((s) => s.type === "screen" && (skipMonitor === null || s.nativeMonitorIndex !== skipMonitor))
+        .map((s) => s.id)
+        .join("|"),
+    [sources, skipMonitor],
   );
 
   useEffect(() => {

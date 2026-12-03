@@ -2782,3 +2782,26 @@ select {
   overflow-y: auto;
   padding: 1rem;
 }
+
+/* ---------- Clipes novos (aba Clipes) ---------- */
+.nav-tab-count-new {
+  background: var(--accent);
+  animation: live-clips-pop 0.45s ease-out;
+}
+
+.clip-card-new {
+  border-color: var(--accent);
+}
+
+.clip-card-new-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 700;
+  pointer-events: none;
+}

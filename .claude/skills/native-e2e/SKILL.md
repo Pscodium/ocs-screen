@@ -62,6 +62,23 @@ ELECTRON_RUN_AS_NODE=1 $E $S/audio-test.js ffplay.exe
   mesmo frame com `encodeCurrentFrame()`, depois compare com o filtro `psnr` do ffmpeg decodificando
   com `scale=in_color_matrix=bt601` vs `bt709` (o certo dá PSNR bem maior; hoje é BT.709).
 
+## 1a. Thread principal travada (arrastar janela/widget engasga)
+
+```sh
+ELECTRON_RUN_AS_NODE=1 $E $S/loop-lag-test.js blocking 8 60   # loop na thread (igual ao transporte)
+ELECTRON_RUN_AS_NODE=1 $E $S/loop-lag-test.js worker 8 60     # captura+encode numa worker_thread
+NODE_PATH=<scratch>/node_modules node $S/standby-perf.js on|off 10       # app real, clipe sem transmissão
+STANDBY=1 CLIP=1 NODE_PATH=... node $S/standby-perf.js live 6            # + transmissão (backend em 4100)
+```
+
+`loop-lag-test`: `blockP50/P99Ms` = quanto cada volta segura a thread. `standby-perf`: sonda
+`setImmediate` no main do app (`stallsOver8ms/16ms` em N s; timer do Windows tem 15ms de
+resolução, não use `setInterval` pra isso), telas listadas no seletor, clipe salvo, troca de
+qualidade com o standby gravando, e (`live` + `STANDBY=1`) a passagem standby → transmissão → standby.
+Referência (2026-12-02): standby 0 travadas; transmissão no ar ~300-550 travadas >8ms em 10s
+(loop do transporte na thread principal). `TAB=1` sai da aba Transmitir. Crash ao fechar → dump
+em `%APPDATA%/ocs-screen-desktop/Crashpad/reports`.
+
 ## 1b. Jogo sintético (gamesim) — captura de jogo sem precisar de jogo
 
 `gamesim/gamesim.cpp`: D3D11 flip model, frame cap preciso, carga de GPU dividida em vários draws,

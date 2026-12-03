@@ -12,11 +12,12 @@
 // Tudo isso só existe com o recurso ligado nas configurações (desligado por padrão) e com uma
 // transmissão nativa ativa.
 import { app, globalShortcut, nativeImage, Notification } from "electron";
-import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { copyFile, readdir, rename, stat, writeFile } from "fs/promises";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "fs";
+import { copyFile, readdir, rename, stat, unlink, writeFile } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { Readable } from "stream";
-import { ArrayBufferTarget, Muxer } from "mp4-muxer";
+import { Muxer, StreamTarget } from "mp4-muxer";
+import { ClipDiskRing, ringCapacityBytes, type RingSpan } from "./clipDiskRing";
 import {
   CLIP_QUALITY_PROFILES,
   DEFAULT_CLIP_SETTINGS,
@@ -45,8 +46,8 @@ export interface ClipAddon {
 }
 
 interface VideoSample {
-  // AVCC (tamanho de 4 bytes antes de cada NAL), sem SPS/PPS/AUD.
-  data: Buffer;
+  // Onde o AVCC (tamanho de 4 bytes antes de cada NAL, sem SPS/PPS/AUD) ficou no anel em disco.
+  span: RingSpan & { lap: number };
   ptsUs: number;
   key: boolean;
   // avcC do SPS/PPS vigente quando o keyframe saiu (só em keyframe).
@@ -91,6 +92,7 @@ function sanitize(s: Partial<ClipSettings>): ClipSettings {
     includeMic: typeof s.includeMic === "boolean" ? s.includeMic : d.includeMic,
     micNoiseSuppression: typeof s.micNoiseSuppression === "boolean" ? s.micNoiseSuppression : d.micNoiseSuppression,
     includeSystemAudio: typeof s.includeSystemAudio === "boolean" ? s.includeSystemAudio : d.includeSystemAudio,
+    recordWithoutStream: typeof s.recordWithoutStream === "boolean" ? s.recordWithoutStream : d.recordWithoutStream,
     quality: s.quality === "standard" || s.quality === "high" || s.quality === "max" ? s.quality : d.quality,
   };
 }
@@ -249,6 +251,8 @@ export class ClipRecorder {
   private streamBitrateBps = 0;
   private bitrateBps = 0;
   private video: VideoSample[] = [];
+  // Bytes do vídeo do buffer (o anel em disco) — só metadados ficam em `video`.
+  private ring = new ClipDiskRing();
   private audio: AudioSample[] = [];
   private lastSps: Buffer | null = null;
   private lastPps: Buffer | null = null;
@@ -259,6 +263,8 @@ export class ClipRecorder {
   private audioSources: string[] = [];
   private lastError: string | null = null;
   private saving = false;
+  // Ver ClipStatus.otherScreenPreviews — definido pelo main no início.
+  otherScreenPreviews = false;
   // Métricas de custo (log 1x/s do loop da transmissão) — quanto o clipe adiciona por frame.
   private encodeMsSum = 0;
   private encodeCalls = 0;
@@ -285,6 +291,7 @@ export class ClipRecorder {
       shortcutRegistered: this.shortcutRegistered,
       audioSources: this.audioSources,
       lastError: this.lastError,
+      otherScreenPreviews: this.otherScreenPreviews,
     };
   }
 
@@ -352,6 +359,12 @@ export class ClipRecorder {
     this.encodeCalls++;
   }
 
+  // Pacotes já codificados fora da thread principal (clipe sem transmissão — ver clipStandby.ts).
+  onEncodedPackets(packets: Buffer[], ptsUs: number): void {
+    if (!this.active) return;
+    for (const packet of packets) this.pushVideo(packet, ptsUs);
+  }
+
   // Tela parada — o keyframe periódico pedido sai mesmo sem frame novo (senão o buffer ficaria
   // sem ponto de início válido).
   onIdle(): void {
@@ -366,14 +379,17 @@ export class ClipRecorder {
     const encMs = this.encodeCalls ? this.encodeMsSum / this.encodeCalls : 0;
     this.encodeMsSum = 0;
     this.encodeCalls = 0;
-    const bytes = this.video.reduce((a, s) => a + s.data.length, 0) + this.audio.reduce((a, s) => a + s.data.length, 0);
+    const diskBytes = this.video.reduce((a, s) => a + s.span.len, 0);
+    const ramBytes = this.audio.reduce((a, s) => a + s.data.length, 0);
     const st = this.addon.getClipAudioStats();
-    return `clip=on clipEncMs=${encMs.toFixed(2)} clipBufMB=${(bytes / 1e6).toFixed(1)} clipBufSec=${this.status().bufferedSec.toFixed(1)} clipAudioLate=${st.lateSamples} clipAudioRms=${st.rms.toFixed(4)} clipAudio=[${st.sources.join(",")}]`;
+    return `clip=on clipEncMs=${encMs.toFixed(2)} clipBufDiskMB=${(diskBytes / 1e6).toFixed(1)} clipBufRamMB=${(ramBytes / 1e6).toFixed(1)} clipBufSec=${this.status().bufferedSec.toFixed(1)} clipAudioLate=${st.lateSamples} clipAudioRms=${st.rms.toFixed(4)} clipAudio=[${st.sources.join(",")}]`;
   }
 
   async saveClip(): Promise<string | null> {
     if (!this.active) {
-      this.notify("Clipe indisponível", this.settings.enabled ? "Só funciona com uma transmissão ativa." : "Ative os clipes nas configurações.");
+      this.notify("Clipe indisponível", this.settings.enabled
+          ? "Só funciona com uma transmissão ativa (ou ligue \"Gravar sem transmissão\" nas configurações dos clipes)."
+          : "Ative os clipes nas configurações.");
       return null;
     }
     if (this.saving) return null;
@@ -569,6 +585,7 @@ export class ClipRecorder {
     this.audioSources = [];
     this.video = [];
     this.audio = [];
+    this.ring.close();
     const wasActive = this.active;
     this.active = false;
     if (wasActive) this.emit();
@@ -582,6 +599,7 @@ export class ClipRecorder {
     const quality = this.settings.quality;
     this.bitrateBps = clipBitrateBps(quality, width, height, this.fps, this.streamBitrateBps);
     const ok = this.addon.initEncoderTier("clip", this.fps, this.bitrateBps, "h264", CLIP_QUALITY_PROFILES[quality].archival);
+    if (ok) this.ring.reset(ringCapacityBytes(this.bitrateBps, this.settings.durationSec));
     console.log(`[clip] encoder ${ok ? "ok" : "FALHOU"}: ${width}x${height}@${this.fps} qualidade=${quality} ${(this.bitrateBps / 1e6).toFixed(1)}Mbps`);
     return ok;
   }
@@ -648,18 +666,17 @@ export class ClipRecorder {
       len.writeUInt32BE(nal.length);
       parts.push(len, nal);
     }
-    const sample: VideoSample = { data: Buffer.concat(parts), ptsUs, key };
+    if (key ? !this.lastSps || !this.lastPps : this.video.length === 0) return; // buffer sempre começa num keyframe
+    const sample: VideoSample = { span: this.ring.write(Buffer.concat(parts)), ptsUs, key };
     if (key) {
-      if (!this.lastSps || !this.lastPps) return;
-      const size = parseSpsSize(this.lastSps);
-      sample.avcC = buildAvcC(this.lastSps, this.lastPps);
+      const size = parseSpsSize(this.lastSps!);
+      sample.avcC = buildAvcC(this.lastSps!, this.lastPps!);
       sample.codecString = `avc1.${[1, 2, 3].map((i) => this.lastSps![i].toString(16).padStart(2, "0")).join("")}`;
       sample.width = size?.width;
       sample.height = size?.height;
-    } else if (this.video.length === 0) {
-      return; // buffer sempre começa num keyframe
     }
     this.video.push(sample);
+    this.dropOverwritten();
     this.trim();
   }
 
@@ -667,6 +684,16 @@ export class ClipRecorder {
     if (!this.addon || !this.active) return;
     for (const p of this.addon.pollClipAudioPackets()) this.audio.push({ data: p.data, ptsUs: p.ptsUs });
     this.trim();
+  }
+
+  // Anel deu a volta por cima das amostras mais velhas (bitrate acima do previsto): descarta elas e
+  // recomeça no próximo keyframe.
+  private dropOverwritten(): void {
+    let i = 0;
+    while (i < this.video.length && !this.ring.intact(this.video[i].span)) i++;
+    if (i === 0) return;
+    while (i < this.video.length && !this.video[i].key) i++;
+    this.video.splice(0, i);
   }
 
   // Mantém só o necessário: a partir do keyframe mais recente que ainda cobre `durationSec`.
@@ -707,42 +734,55 @@ export class ClipRecorder {
     const audio = this.audio.filter((s) => s.ptsUs >= startUs && s.ptsUs < endUs);
     const hasAudio = audio.length > 0;
 
-    const muxer = new Muxer({
-      target: new ArrayBufferTarget(),
-      video: { codec: "avc", width: first.width ?? 1920, height: first.height ?? 1080 },
-      audio: hasAudio ? { codec: "opus", numberOfChannels: 2, sampleRate: 48000 } : undefined,
-      fastStart: "in-memory",
-      firstTimestampBehavior: "cross-track-offset",
-    });
-
-    // Intercala por tempo (o muxer agrupa em chunks por faixa, mas espera ordem crescente geral).
-    let ai = 0;
-    const pushAudioUntil = (us: number) => {
-      while (ai < audio.length && audio[ai].ptsUs <= us) {
-        const s = audio[ai];
-        muxer.addAudioChunkRaw(s.data, "key", s.ptsUs, OPUS_FRAME_US, ai === 0 ? { decoderConfig: { codec: "opus", numberOfChannels: 2, sampleRate: 48000, description: opusHead() } } : undefined);
-        ai++;
-      }
-    };
-    for (let i = 0; i < video.length; i++) {
-      const s = video[i];
-      const next = video[i + 1]?.ptsUs ?? endUs;
-      pushAudioUntil(s.ptsUs);
-      const meta = s.key && s.avcC
-        ? { decoderConfig: { codec: s.codecString ?? "avc1.640033", codedWidth: s.width, codedHeight: s.height, description: s.avcC } }
-        : undefined;
-      muxer.addVideoChunkRaw(s.data, s.key ? "key" : "delta", s.ptsUs, Math.max(1, next - s.ptsUs), meta);
-    }
-    pushAudioUntil(Number.MAX_SAFE_INTEGER);
-    muxer.finalize();
-
     const dir = this.clipsDir();
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
     const path = this.uniqueClipPath(`${this.sourceName()} - ${stamp}`);
-    await writeFile(path, Buffer.from(muxer.target.buffer));
+    // Direto pro arquivo (sem montar o MP4 inteiro na memória): lê cada amostra do anel e o muxer
+    // escreve em blocos de 4 MiB; o índice (moov) vai no fim. Síncrono de propósito — o anel não
+    // pode girar por cima das amostras no meio da leitura.
+    const fd = openSync(path, "w");
+    try {
+      const muxer = new Muxer({
+        target: new StreamTarget({
+          onData: (data, position) => void writeSync(fd, data, 0, data.length, position),
+          chunked: true,
+          chunkSize: 4 * 1024 * 1024,
+        }),
+        video: { codec: "avc", width: first.width ?? 1920, height: first.height ?? 1080 },
+        audio: hasAudio ? { codec: "opus", numberOfChannels: 2, sampleRate: 48000 } : undefined,
+        fastStart: false,
+        firstTimestampBehavior: "cross-track-offset",
+      });
+
+      // Intercala por tempo (o muxer agrupa em chunks por faixa, mas espera ordem crescente geral).
+      let ai = 0;
+      const pushAudioUntil = (us: number) => {
+        while (ai < audio.length && audio[ai].ptsUs <= us) {
+          const s = audio[ai];
+          muxer.addAudioChunkRaw(s.data, "key", s.ptsUs, OPUS_FRAME_US, ai === 0 ? { decoderConfig: { codec: "opus", numberOfChannels: 2, sampleRate: 48000, description: opusHead() } } : undefined);
+          ai++;
+        }
+      };
+      for (let i = 0; i < video.length; i++) {
+        const s = video[i];
+        const next = video[i + 1]?.ptsUs ?? endUs;
+        pushAudioUntil(s.ptsUs);
+        const meta = s.key && s.avcC
+          ? { decoderConfig: { codec: s.codecString ?? "avc1.640033", codedWidth: s.width, codedHeight: s.height, description: s.avcC } }
+          : undefined;
+        muxer.addVideoChunkRaw(this.ring.read(s.span), s.key ? "key" : "delta", s.ptsUs, Math.max(1, next - s.ptsUs), meta);
+      }
+      pushAudioUntil(Number.MAX_SAFE_INTEGER);
+      muxer.finalize();
+    } catch (err) {
+      closeSync(fd);
+      await unlink(path).catch(() => {});
+      throw err;
+    }
+    closeSync(fd);
     console.log(`[clip] salvo ${path} (${((endUs - startUs) / 1e6).toFixed(1)}s, ${video.length} frames, ${audio.length} pacotes de áudio).`);
     return path;
   }

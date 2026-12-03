@@ -129,6 +129,31 @@ static std::mutex g_sessionsMutex;
 static int64_t g_audioStreamStartUs = 0;
 static HANDLE g_mmcssHandle = nullptr;
 
+// Device/contexto D3D11 (captura, compose, NVENC, preview) usados de MAIS DE UMA thread JS: o loop
+// de captura+encode roda numa worker_thread do main (transporte e clipe sem transmissão — a thread
+// principal do Electron é a mesma que processa a janela, e o loop nela travava arrastar a janela;
+// ver desktop/src/main/nativeLoopWorker.ts), e a thread principal ainda faz controle (criar/destruir
+// encoder, trocar fonte, TDR). O contexto imediato do D3D11 NÃO é thread-safe (medido: access
+// violation no driver da NVIDIA destruindo o encoder do clipe com a worker capturando). Toda função
+// exportada que toca device/contexto/encoder entra por aqui (`WithD3d<>` no `Init`). Ordem de locks:
+// este SEMPRE por fora — threads internas (áudio, libdatachannel, WGC) nunca pegam este, então não
+// tem ciclo com `g_sessionsMutex`/`g_encoderMutex`. Recursivo: uma exportada pode chamar outra.
+static std::recursive_mutex g_d3dMutex;
+
+template <Napi::Value (*F)(const Napi::CallbackInfo&)>
+Napi::Value WithD3d(const Napi::CallbackInfo& info) {
+    std::lock_guard<std::recursive_mutex> lock(g_d3dMutex);
+    return F(info);
+}
+
+// Registra a thread que chama (a worker do loop de captura) na classe MMCSS "Capture" — mesma
+// prioridade de agendamento que `Initialize` dá pra thread principal.
+Napi::Value RegisterMmcssThread(const Napi::CallbackInfo& info) {
+    DWORD taskIndex = 0;
+    HANDLE h = AvSetMmThreadCharacteristicsW(L"Capture", &taskIndex);
+    return Napi::Boolean::New(info.Env(), h != nullptr);
+}
+
 // Áudio (ver AudioCaptureCore.h) — único, compartilhado por TODOS os espectadores (não tem tier
 // "low"/"high" pra áudio, diferente do vídeo/simulcast: bitrate de áudio é baixo o bastante pra
 // não valer a complexidade de codificar duas vezes).
@@ -1709,41 +1734,42 @@ Napi::Value StoreCheckUpdates(const Napi::CallbackInfo& info);
 Napi::Value StoreInstallUpdates(const Napi::CallbackInfo& info);
 
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
-    exports.Set("initialize", Napi::Function::New(env, Initialize));
+    exports.Set("initialize", Napi::Function::New(env, WithD3d<Initialize>));
     exports.Set("nowUs", Napi::Function::New(env, NowUs));
     exports.Set("thumbnailsUpdate", Napi::Function::New(env, ThumbnailsUpdate));
     exports.Set("thumbnailsClear", Napi::Function::New(env, ThumbnailsClear));
-    exports.Set("capturePreview", Napi::Function::New(env, CapturePreview));
+    exports.Set("registerMmcssThread", Napi::Function::New(env, RegisterMmcssThread));
+    exports.Set("capturePreview", Napi::Function::New(env, WithD3d<CapturePreview>));
     exports.Set("listTopLevelWindows", Napi::Function::New(env, ListTopLevelWindows));
     exports.Set("getWindowFrameBounds", Napi::Function::New(env, GetWindowFrameBounds));
     exports.Set("setExcludeFromCapture", Napi::Function::New(env, SetExcludeFromCapture));
     exports.Set("setCapturedAppGpuBoost", Napi::Function::New(env, SetCapturedAppGpuBoost));
     exports.Set("setGpuPriorityClass", Napi::Function::New(env, SetGpuPriorityClass));
-    exports.Set("resetCaptureDevice", Napi::Function::New(env, ResetCaptureDevice));
-    exports.Set("initEncoderTier", Napi::Function::New(env, InitEncoderTier));
-    exports.Set("destroyEncoderTier", Napi::Function::New(env, DestroyEncoderTier));
-    exports.Set("hasEncoderTier", Napi::Function::New(env, HasEncoderTier));
-    exports.Set("encodeCurrentFrameTier", Napi::Function::New(env, EncodeCurrentFrameTier));
-    exports.Set("listMonitors", Napi::Function::New(env, ListMonitors));
-    exports.Set("start", Napi::Function::New(env, Start));
-    exports.Set("startWindow", Napi::Function::New(env, StartWindow));
-    exports.Set("stop", Napi::Function::New(env, Stop));
-    exports.Set("acquireFrame", Napi::Function::New(env, AcquireFrame));
-    exports.Set("acquireFrameGpuOnly", Napi::Function::New(env, AcquireFrameGpuOnly));
-    exports.Set("setCursorEnabled", Napi::Function::New(env, SetCursorEnabled));
-    exports.Set("initEncoder", Napi::Function::New(env, InitEncoder));
-    exports.Set("initEncoderLow", Napi::Function::New(env, InitEncoderLow));
-    exports.Set("isUsingHardwareMft", Napi::Function::New(env, IsUsingHardwareMft));
-    exports.Set("getMftDiag", Napi::Function::New(env, GetMftDiag));
-    exports.Set("getNvencFailure", Napi::Function::New(env, GetNvencFailure));
-    exports.Set("isUsingSoftwareEncoder", Napi::Function::New(env, IsUsingSoftwareEncoder));
+    exports.Set("resetCaptureDevice", Napi::Function::New(env, WithD3d<ResetCaptureDevice>));
+    exports.Set("initEncoderTier", Napi::Function::New(env, WithD3d<InitEncoderTier>));
+    exports.Set("destroyEncoderTier", Napi::Function::New(env, WithD3d<DestroyEncoderTier>));
+    exports.Set("hasEncoderTier", Napi::Function::New(env, WithD3d<HasEncoderTier>));
+    exports.Set("encodeCurrentFrameTier", Napi::Function::New(env, WithD3d<EncodeCurrentFrameTier>));
+    exports.Set("listMonitors", Napi::Function::New(env, WithD3d<ListMonitors>));
+    exports.Set("start", Napi::Function::New(env, WithD3d<Start>));
+    exports.Set("startWindow", Napi::Function::New(env, WithD3d<StartWindow>));
+    exports.Set("stop", Napi::Function::New(env, WithD3d<Stop>));
+    exports.Set("acquireFrame", Napi::Function::New(env, WithD3d<AcquireFrame>));
+    exports.Set("acquireFrameGpuOnly", Napi::Function::New(env, WithD3d<AcquireFrameGpuOnly>));
+    exports.Set("setCursorEnabled", Napi::Function::New(env, WithD3d<SetCursorEnabled>));
+    exports.Set("initEncoder", Napi::Function::New(env, WithD3d<InitEncoder>));
+    exports.Set("initEncoderLow", Napi::Function::New(env, WithD3d<InitEncoderLow>));
+    exports.Set("isUsingHardwareMft", Napi::Function::New(env, WithD3d<IsUsingHardwareMft>));
+    exports.Set("getMftDiag", Napi::Function::New(env, WithD3d<GetMftDiag>));
+    exports.Set("getNvencFailure", Napi::Function::New(env, WithD3d<GetNvencFailure>));
+    exports.Set("isUsingSoftwareEncoder", Napi::Function::New(env, WithD3d<IsUsingSoftwareEncoder>));
     exports.Set("setEncoderFallbackLevel", Napi::Function::New(env, SetEncoderFallbackLevelJs));
-    exports.Set("getActiveCodec", Napi::Function::New(env, GetActiveCodec));
-    exports.Set("destroyEncoder", Napi::Function::New(env, DestroyEncoder));
-    exports.Set("destroyEncoderLow", Napi::Function::New(env, DestroyEncoderLow));
-    exports.Set("encodeCurrentFrame", Napi::Function::New(env, EncodeCurrentFrame));
-    exports.Set("encodeCurrentFrameLow", Napi::Function::New(env, EncodeCurrentFrameLow));
-    exports.Set("setEncoderBitrate", Napi::Function::New(env, SetEncoderBitrate));
+    exports.Set("getActiveCodec", Napi::Function::New(env, WithD3d<GetActiveCodec>));
+    exports.Set("destroyEncoder", Napi::Function::New(env, WithD3d<DestroyEncoder>));
+    exports.Set("destroyEncoderLow", Napi::Function::New(env, WithD3d<DestroyEncoderLow>));
+    exports.Set("encodeCurrentFrame", Napi::Function::New(env, WithD3d<EncodeCurrentFrame>));
+    exports.Set("encodeCurrentFrameLow", Napi::Function::New(env, WithD3d<EncodeCurrentFrameLow>));
+    exports.Set("setEncoderBitrate", Napi::Function::New(env, WithD3d<SetEncoderBitrate>));
     exports.Set("forceKeyframe", Napi::Function::New(env, ForceKeyframe));
 
     exports.Set("initAudioCapture", Napi::Function::New(env, InitAudioCapture));
@@ -1751,7 +1777,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("destroyAudioCapture", Napi::Function::New(env, DestroyAudioCapture));
     exports.Set("pollAudioPackets", Napi::Function::New(env, PollAudioPackets));
     exports.Set("initClipAudio", Napi::Function::New(env, InitClipAudio));
-    exports.Set("getCaptureSize", Napi::Function::New(env, GetCaptureSize));
+    exports.Set("getCaptureSize", Napi::Function::New(env, WithD3d<GetCaptureSize>));
     exports.Set("getWindowAppName", Napi::Function::New(env, GetWindowAppName));
     exports.Set("destroyClipAudio", Napi::Function::New(env, DestroyClipAudio));
     exports.Set("pollClipAudioPackets", Napi::Function::New(env, PollClipAudioPackets));
@@ -1763,7 +1789,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("startAudioForwarding", Napi::Function::New(env, StartAudioForwarding));
     exports.Set("listAudioApps", Napi::Function::New(env, ListAudioApps));
 
-    exports.Set("transportCreateSession", Napi::Function::New(env, TransportCreateSession));
+    exports.Set("transportCreateSession", Napi::Function::New(env, WithD3d<TransportCreateSession>));
     exports.Set("transportSetViewerTier", Napi::Function::New(env, TransportSetViewerTier));
     exports.Set("transportCloseSession", Napi::Function::New(env, TransportCloseSession));
     exports.Set("transportCloseAllSessions", Napi::Function::New(env, TransportCloseAllSessions));
@@ -1777,7 +1803,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("transportMaxBufferedAmount", Napi::Function::New(env, TransportMaxBufferedAmount));
     exports.Set("transportGetTierStats", Napi::Function::New(env, TransportGetTierStats));
     exports.Set("isExclusiveFullscreenActive", Napi::Function::New(env, IsExclusiveFullscreenActive));
-    exports.Set("encodePendingKeyframe", Napi::Function::New(env, EncodePendingKeyframe));
+    exports.Set("encodePendingKeyframe", Napi::Function::New(env, WithD3d<EncodePendingKeyframe>));
     exports.Set("transportGetViewerStats", Napi::Function::New(env, TransportGetViewerStats));
     exports.Set("transportSendVideoFrame", Napi::Function::New(env, TransportSendVideoFrame));
     exports.Set("transportSendAudioFrame", Napi::Function::New(env, TransportSendAudioFrame));
