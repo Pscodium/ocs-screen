@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.10.0 — 2026-12-03
+
+### Novidades
+- **Clipe sem transmissão.** Nova opção em Clipes: grava o monitor principal só com o app aberto, sem precisar transmitir. Vem desligada. Ao iniciar uma transmissão, o clipe passa a ser o dela, e volta para o monitor principal ao encerrar.
+- **Modo leve.** Nova opção em Configuração que desliga o preview ao vivo das telas e janelas no seletor e mostra só uma print. O app parado praticamente não usa CPU.
+- **Aviso de clipe novo.** A aba Clipes mostra quantos clipes novos foram salvos fora da transmissão, com a marca "Novo" em cada um.
+
+### Melhorias
+- **Menos memória com clipes.** O vídeo guardado para o clipe agora fica num arquivo temporário de tamanho fixo, em vez da memória. Com 60s em qualidade Máxima, o app usa cerca de 200 MB a menos de RAM. O arquivo é apagado ao fechar o app.
+- **Interface mais fluida durante a transmissão.** A captura e o envio do vídeo rodam separados da interface: arrastar a janela e o card ao vivo não engasga mais com a transmissão no ar.
+- **Menos CPU com o app parado.** O seletor não refaz mais a print das telas a cada poucos segundos, só quando os monitores mudam. Janelas novas continuam aparecendo na lista em cerca de 1 segundo.
+
+### Correções
+- **Fechar o app ou encerrar a transmissão não trava mais.** Corrigido um fechamento inesperado que podia acontecer nesses momentos.
+
 ## 1.9.2 — 2026-12-02
 
 ### Novidades
